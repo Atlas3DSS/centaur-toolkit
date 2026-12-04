@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run zero-mock unit test suite
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -B -m unittest discover -s tests -v
+
+      - name: Install package with zero external dependencies
+        run: pip install --no-deps --no-build-isolation .
+
+      - name: Run end-to-end CLI demo
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: centaur-kit demo
+
+      - name: Run self-hosted workspace hygiene and Markdown lint gates
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          centaur-kit hygiene scan --target .
+          centaur-kit hygiene lint --target README.md
+          centaur-kit hygiene lint --target AGENTS.md
+          centaur-kit hygiene lint --target docs/COSTING_AND_FALSIFICATION_HANDBOOK.md

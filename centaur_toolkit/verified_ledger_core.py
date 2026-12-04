@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+"""Tool 5: Verified Ledger Core — Exact SQLite CAS, Hash-Chained Audit Log & Wake Queue.
+
+Provides a minimal, fail-closed, pure-stdlib SQLite ledger:
+  - Content-addressed blob store (re-hashed on read to detect bit-rot/tampering).
+  - Append-only SHA-256 hash-chained audit log from genesis ("0" * 64).
+  - Full audit-chain replay in verify_integrity() proving BOTH `heads` AND
+    `wake_queue` match the exact committed hash-chained history (blocks direct
+    SQLite tombstone-head swaps and out-of-band wake-queue edits).
+  - Monotonic commit-or-keep gate (proposals never overwrite verified heads unless
+    every hard invariant holds and the target objective improves or holds).
+  - Triggered HOLD_UNTIL wake queue (rejects empty/untriggered deferral).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+SCHEMA = "centaur-verified-ledger-v2"
+GENESIS_HASH = "0" * 64
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _canon(obj: Any) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class LedgerIntegrityError(RuntimeError):
+    """Raised fail-closed whenever a CAS blob or hash chain link fails verification."""
+
+
+class VerifiedLedger:
+    """Fail-closed SQLite CAS + hash-chained monotonic commit ledger + wake queue."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path))
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._conn:
+            self._conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS cas_blobs (
+                    digest TEXT PRIMARY KEY,
+                    payload BLOB NOT NULL,
+                    byte_len INTEGER NOT NULL,
+                    created_utc TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS audit_chain (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    prev_hash TEXT NOT NULL,
+                    entry_hash TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    item_key TEXT NOT NULL,
+                    blob_digest TEXT,
+                    metric REAL,
+                    metadata_json TEXT NOT NULL,
+                    created_utc TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS heads (
+                    item_key TEXT PRIMARY KEY,
+                    blob_digest TEXT NOT NULL,
+                    metric REAL NOT NULL,
+                    version INTEGER NOT NULL,
+                    audit_seq INTEGER NOT NULL,
+                    updated_utc TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS wake_queue (
+                    item_id TEXT PRIMARY KEY,
+                    wake_condition TEXT NOT NULL,
+                    max_rot_deadline_utc TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    metadata_json TEXT NOT NULL,
+                    prev_hash TEXT NOT NULL,
+                    entry_hash TEXT NOT NULL,
+                    audit_seq INTEGER NOT NULL,
+                    created_utc TEXT NOT NULL,
+                    resolved_utc TEXT
+                );
+                """
+            )
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> "VerifiedLedger":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    def _put_blob(self, payload: bytes, now_utc: str) -> str:
+        digest = _sha256(payload)
+        self._conn.execute(
+            "INSERT OR IGNORE INTO cas_blobs (digest, payload, byte_len, created_utc) VALUES (?, ?, ?, ?)",
+            (digest, sqlite3.Binary(payload), len(payload), now_utc),
+        )
+        return digest
+
+    def get_blob(self, digest: str) -> bytes:
+        """Read a CAS blob and fail closed if missing or corrupted."""
+        row = self._conn.execute(
+            "SELECT payload, byte_len FROM cas_blobs WHERE digest = ?", (digest,)
+        ).fetchone()
+        if row is None:
+            raise LedgerIntegrityError(f"Missing CAS blob: {digest}")
+        payload = bytes(row[0])
+        if len(payload) != int(row[1]) or _sha256(payload) != digest:
+            raise LedgerIntegrityError(f"Tampered CAS blob: {digest}")
+        return payload
+
+    def _append_audit(
+        self,
+        *,
+        kind: str,
+        item_key: str,
+        blob_digest: str | None,
+        metric: float | None,
+        metadata: dict[str, Any],
+        now_utc: str,
+    ) -> tuple[int, str, str]:
+        last = self._conn.execute(
+            "SELECT seq, entry_hash FROM audit_chain ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        prev_hash = GENESIS_HASH if last is None else str(last[1])
+        next_seq = 1 if last is None else int(last[0]) + 1
+        meta_str = _canon(metadata).decode("utf-8")
+        entry_payload = {
+            "seq": next_seq,
+            "prev_hash": prev_hash,
+            "kind": kind,
+            "item_key": item_key,
+            "blob_digest": blob_digest,
+            "metric": metric,
+            "metadata_json": meta_str,
+            "created_utc": now_utc,
+        }
+        entry_hash = _sha256(_canon(entry_payload))
+        self._conn.execute(
+            """
+            INSERT INTO audit_chain
+                (seq, prev_hash, entry_hash, kind, item_key, blob_digest, metric, metadata_json, created_utc)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (next_seq, prev_hash, entry_hash, kind, item_key, blob_digest, metric, meta_str, now_utc),
+        )
+        return next_seq, prev_hash, entry_hash
+
+    def get_head(self, item_key: str) -> dict[str, Any] | None:
+        """Return active verified head for item_key (or None if never committed)."""
+        row = self._conn.execute(
+            "SELECT blob_digest, metric, version, audit_seq, updated_utc FROM heads WHERE item_key = ?",
+            (item_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "item_key": item_key,
+            "blob_digest": str(row[0]),
+            "metric": float(row[1]),
+            "version": int(row[2]),
+            "audit_seq": int(row[3]),
+            "updated_utc": str(row[4]),
+        }
+
+    def commit_or_keep(
+        self,
+        *,
+        item_key: str,
+        payload: bytes,
+        metric: float,
+        invariants_ok: bool,
+        strict_improve: bool = False,
+        metadata: dict[str, Any] | None = None,
+        now_utc: str | None = None,
+    ) -> dict[str, Any]:
+        """Monotonic commit-or-keep gate: never overwrite a verified head with a regression."""
+        ts = now_utc or _utc_now()
+        meta = dict(metadata or {})
+        with self._conn:
+            digest = self._put_blob(payload, ts)
+            cur = self.get_head(item_key)
+            if not invariants_ok:
+                seq, _, ehash = self._append_audit(
+                    kind="REJECT_INVARIANT_FAIL",
+                    item_key=item_key,
+                    blob_digest=digest,
+                    metric=float(metric),
+                    metadata=meta,
+                    now_utc=ts,
+                )
+                return {
+                    "schema": SCHEMA,
+                    "decision": "KEEP_PREVIOUS",
+                    "committed": False,
+                    "reason": "HARD_INVARIANT_FAILED",
+                    "proposal_digest": digest,
+                    "active_head": cur,
+                    "audit_seq": seq,
+                    "entry_hash": ehash,
+                }
+
+            if cur is not None:
+                improved = (metric > cur["metric"]) if strict_improve else (metric >= cur["metric"])
+                if not improved:
+                    seq, _, ehash = self._append_audit(
+                        kind="REJECT_NON_MONOTONIC",
+                        item_key=item_key,
+                        blob_digest=digest,
+                        metric=float(metric),
+                        metadata={**meta, "prev_metric": cur["metric"]},
+                        now_utc=ts,
+                    )
+                    return {
+                        "schema": SCHEMA,
+                        "decision": "KEEP_PREVIOUS",
+                        "committed": False,
+                        "reason": "METRIC_REGRESSION",
+                        "proposal_digest": digest,
+                        "active_head": cur,
+                        "audit_seq": seq,
+                        "entry_hash": ehash,
+                    }
+
+            new_ver = 1 if cur is None else cur["version"] + 1
+            seq, _, ehash = self._append_audit(
+                kind="COMMIT",
+                item_key=item_key,
+                blob_digest=digest,
+                metric=float(metric),
+                metadata={**meta, "version": new_ver},
+                now_utc=ts,
+            )
+            self._conn.execute(
+                """
+                INSERT INTO heads (item_key, blob_digest, metric, version, audit_seq, updated_utc)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(item_key) DO UPDATE SET
+                    blob_digest = excluded.blob_digest,
+                    metric = excluded.metric,
+                    version = excluded.version,
+                    audit_seq = excluded.audit_seq,
+                    updated_utc = excluded.updated_utc
+                """,
+                (item_key, digest, float(metric), new_ver, seq, ts),
+            )
+            head = self.get_head(item_key)
+            return {
+                "schema": SCHEMA,
+                "decision": "COMMITTED",
+                "committed": True,
+                "reason": "MONOTONIC_ADVANCE",
+                "proposal_digest": digest,
+                "active_head": head,
+                "audit_seq": seq,
+                "entry_hash": ehash,
+            }
+
+    def enqueue_hold_trigger(
+        self,
+        *,
+        item_id: str,
+        wake_condition: str,
+        max_rot_deadline_utc: str,
+        metadata: dict[str, Any] | None = None,
+        now_utc: str | None = None,
+    ) -> dict[str, Any]:
+        """Register a hash-chained HOLD_UNTIL item (rejects empty/untriggered wake condition)."""
+        cond = wake_condition.strip()
+        if not cond:
+            raise ValueError("HOLD_UNTIL requires an explicit non-empty wake_condition (blocks untriggered rot)")
+        ts = now_utc or _utc_now()
+        meta = dict(metadata or {})
+        with self._conn:
+            seq, prev_h, ehash = self._append_audit(
+                kind="HOLD_UNTIL_ENQUEUE",
+                item_key=item_id,
+                blob_digest=None,
+                metric=None,
+                metadata={"wake_condition": cond, "max_rot_deadline_utc": max_rot_deadline_utc, **meta},
+                now_utc=ts,
+            )
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO wake_queue
+                    (item_id, wake_condition, max_rot_deadline_utc, status, metadata_json,
+                     prev_hash, entry_hash, audit_seq, created_utc, resolved_utc)
+                VALUES (?, ?, ?, 'HOLDING', ?, ?, ?, ?, ?, NULL)
+                """,
+                (item_id, cond, max_rot_deadline_utc, _canon(meta).decode("utf-8"), prev_h, ehash, seq, ts),
+            )
+        return {
+            "schema": SCHEMA,
+            "item_id": item_id,
+            "status": "HOLDING",
+            "wake_condition": cond,
+            "max_rot_deadline_utc": max_rot_deadline_utc,
+            "audit_seq": seq,
+            "prev_hash": prev_h,
+            "entry_hash": ehash,
+        }
+
+    def poll_wake_queue(
+        self,
+        *,
+        fired_triggers: set[str] | list[str] | None = None,
+        now_utc: str | None = None,
+    ) -> dict[str, Any]:
+        """Evaluate HOLDING items against fired wake triggers and rot deadlines."""
+        now_str = now_utc or _utc_now()
+        fired = set(fired_triggers or ())
+        rows = self._conn.execute(
+            "SELECT item_id, wake_condition, max_rot_deadline_utc, metadata_json "
+            "FROM wake_queue WHERE status = 'HOLDING' ORDER BY item_id"
+        ).fetchall()
+        due_trigger: list[dict[str, Any]] = []
+        rot_expired: list[dict[str, Any]] = []
+        still_holding: list[dict[str, Any]] = []
+        for item_id, cond, deadline, meta_json in rows:
+            rec = {
+                "item_id": str(item_id),
+                "wake_condition": str(cond),
+                "max_rot_deadline_utc": str(deadline),
+                "metadata": json.loads(meta_json),
+            }
+            if str(cond) in fired:
+                due_trigger.append(rec)
+            elif str(now_str) >= str(deadline):
+                rot_expired.append(rec)
+            else:
+                still_holding.append(rec)
+        return {
+            "schema": SCHEMA,
+            "now_utc": now_str,
+            "due_by_trigger": due_trigger,
+            "rot_deadline_expired": rot_expired,
+            "still_holding": still_holding,
+        }
+
+    def resolve_wake_item(
+        self,
+        *,
+        item_id: str,
+        resolution: str,
+        now_utc: str | None = None,
+    ) -> dict[str, Any]:
+        """Mark a queued HOLD_UNTIL item resolved and hash-chain the transition."""
+        ts = now_utc or _utc_now()
+        with self._conn:
+            existing = self._conn.execute(
+                "SELECT wake_condition, max_rot_deadline_utc FROM wake_queue WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+            if existing is None:
+                raise KeyError(f"Unknown wake_queue item_id: {item_id}")
+            seq, prev_h, ehash = self._append_audit(
+                kind="HOLD_UNTIL_RESOLVED",
+                item_key=item_id,
+                blob_digest=None,
+                metric=None,
+                metadata={"resolution": resolution},
+                now_utc=ts,
+            )
+            self._conn.execute(
+                """
+                UPDATE wake_queue
+                SET status = ?, resolved_utc = ?, prev_hash = ?, entry_hash = ?, audit_seq = ?
+                WHERE item_id = ?
+                """,
+                (resolution, ts, prev_h, ehash, seq, item_id),
+            )
+        return {
+            "schema": SCHEMA,
+            "item_id": item_id,
+            "resolution": resolution,
+            "audit_seq": seq,
+            "prev_hash": prev_h,
+            "entry_hash": ehash,
+        }
+
+    def verify_integrity(self) -> dict[str, Any]:
+        """Fail-closed full audit of CAS blobs, audit_chain, replayed heads, and replayed wake_queue."""
+        errors: list[str] = []
+
+        # 1. Verify every CAS blob byte digest & byte length
+        blobs = self._conn.execute("SELECT digest, payload, byte_len FROM cas_blobs").fetchall()
+        valid_digests: set[str] = set()
+        for digest, payload, byte_len in blobs:
+            raw = bytes(payload)
+            if len(raw) != int(byte_len) or _sha256(raw) != str(digest):
+                errors.append(f"CAS_BLOB_CORRUPT:{digest}")
+            else:
+                valid_digests.add(str(digest))
+
+        # 2. Verify contiguous hash chain from genesis & replay authoritative heads + wake_queue
+        chain_rows = self._conn.execute(
+            "SELECT seq, prev_hash, entry_hash, kind, item_key, blob_digest, metric, metadata_json, created_utc "
+            "FROM audit_chain ORDER BY seq ASC"
+        ).fetchall()
+        expected_prev = GENESIS_HASH
+        expected_seq = 1
+        expected_heads: dict[str, tuple[str, float, int, int]] = {}
+        expected_wake: dict[str, dict[str, Any]] = {}
+
+        for seq, prev_h, entry_h, kind, key, bdig, metric, meta_s, created in chain_rows:
+            if int(seq) != expected_seq:
+                errors.append(f"AUDIT_SEQ_GAP:expected={expected_seq}:got={seq}")
+            if str(prev_h) != expected_prev:
+                errors.append(f"AUDIT_PREV_HASH_MISMATCH:seq={seq}")
+            recomp = _sha256(
+                _canon(
+                    {
+                        "seq": int(seq),
+                        "prev_hash": str(prev_h),
+                        "kind": str(kind),
+                        "item_key": str(key),
+                        "blob_digest": bdig,
+                        "metric": metric,
+                        "metadata_json": str(meta_s),
+                        "created_utc": str(created),
+                    }
+                )
+            )
+            if recomp != str(entry_h):
+                errors.append(f"AUDIT_ENTRY_HASH_TAMPERED:seq={seq}")
+            if bdig is not None and str(bdig) not in valid_digests:
+                errors.append(f"AUDIT_MISSING_OR_BAD_BLOB:seq={seq}:digest={bdig}")
+
+            meta_obj = json.loads(str(meta_s))
+            if str(kind) == "COMMIT":
+                expected_heads[str(key)] = (str(bdig), float(metric), int(meta_obj["version"]), int(seq))
+            elif str(kind) == "HOLD_UNTIL_ENQUEUE":
+                expected_wake[str(key)] = {
+                    "wake_condition": str(meta_obj["wake_condition"]),
+                    "max_rot_deadline_utc": str(meta_obj["max_rot_deadline_utc"]),
+                    "status": "HOLDING",
+                    "prev_hash": str(prev_h),
+                    "entry_hash": str(entry_h),
+                    "audit_seq": int(seq),
+                }
+            elif str(kind) == "HOLD_UNTIL_RESOLVED" and str(key) in expected_wake:
+                expected_wake[str(key)]["status"] = str(meta_obj["resolution"])
+                expected_wake[str(key)]["prev_hash"] = str(prev_h)
+                expected_wake[str(key)]["entry_hash"] = str(entry_h)
+                expected_wake[str(key)]["audit_seq"] = int(seq)
+
+            expected_prev = str(entry_h)
+            expected_seq = int(seq) + 1
+
+        # 3. Verify `heads` table matches replayed latest COMMITs exactly (blocks tombstone swap!)
+        heads_rows = self._conn.execute(
+            "SELECT item_key, blob_digest, metric, version, audit_seq FROM heads"
+        ).fetchall()
+        actual_heads = {
+            str(k): (str(d), float(m), int(v), int(s)) for k, d, m, v, s in heads_rows
+        }
+        for key in sorted(set(expected_heads.keys()) | set(actual_heads.keys())):
+            act = actual_heads.get(key)
+            exp = expected_heads.get(key)
+            if act is None or exp is None or act != exp:
+                errors.append(f"HEAD_AUDIT_MISMATCH:{key}")
+            elif act[0] not in valid_digests:
+                errors.append(f"HEAD_DANGLING_OR_BAD_BLOB:{key}")
+
+        # 4. Verify `wake_queue` table matches replayed hash-chained transitions exactly
+        wake_rows = self._conn.execute(
+            "SELECT item_id, wake_condition, max_rot_deadline_utc, status, prev_hash, entry_hash, audit_seq "
+            "FROM wake_queue"
+        ).fetchall()
+        actual_wake = {
+            str(iid): {
+                "wake_condition": str(cond),
+                "max_rot_deadline_utc": str(ddl),
+                "status": str(st),
+                "prev_hash": str(ph),
+                "entry_hash": str(eh),
+                "audit_seq": int(aseq),
+            }
+            for iid, cond, ddl, st, ph, eh, aseq in wake_rows
+        }
+        for item_id in sorted(set(expected_wake.keys()) | set(actual_wake.keys())):
+            if actual_wake.get(item_id) != expected_wake.get(item_id):
+                errors.append(f"WAKE_QUEUE_AUDIT_MISMATCH:{item_id}")
+
+        passed = len(errors) == 0
+        return {
+            "schema": SCHEMA,
+            "status": "INTEGRITY_OK" if passed else "FAIL_CLOSED_INTEGRITY_ERROR",
+            "passed": passed,
+            "n_blobs": len(blobs),
+            "n_audit_entries": len(chain_rows),
+            "n_heads": len(heads_rows),
+            "n_wake_items": len(wake_rows),
+            "chain_tip": expected_prev,
+            "errors": errors,
+        }

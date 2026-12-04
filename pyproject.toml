@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "centaur-toolkit"
+version = "0.2.0"
+description = "Standalone pure-Python falsification, verification, circuit-breaker, and decision-costing suite."
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.10"
+dependencies = []
+authors = [
+  {name = "Atlas 3D"},
+]
+keywords = [
+  "falsification",
+  "verification",
+  "optimal-stopping",
+  "decision-theory",
+  "audit",
+  "calibration",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering",
+]
+
+[project.scripts]
+centaur-kit = "centaur_toolkit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["centaur_toolkit*"]

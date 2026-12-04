@@ -1,0 +1,242 @@
+{
+  "schema": "centaur-tools-catalog-v2",
+  "package": "centaur-toolkit",
+  "version": "0.2.0",
+  "requires_python": ">=3.10",
+  "external_dependencies": [],
+  "interactive_prompts": false,
+  "cli_entrypoint": "centaur-kit",
+  "module_entrypoint": "python3 -B -m centaur_toolkit.cli",
+  "stdin_supported_flag": "--input -",
+  "exit_codes": {
+    "0": "PASS / CERTIFIED (GREEN or BLUE) / INTEGRITY_OK / CONTINUE / COMMIT",
+    "2": "FAIL_CLOSED / TAMPER / ORANGE_AMBIGUITY / HALT_ESCALATE / KEEP_PRIOR / KLD_UNSAFE"
+  },
+  "tools": [
+    {
+      "name": "seal",
+      "module": "centaur_toolkit.seal_prereg",
+      "description": "Pre-registration protocol and code SHA-256 lock and post-run chronology verification.",
+      "subcommands": [
+        {
+          "action": "create",
+          "flags": ["--root PATH", "--protocol PATH", "--code PATH [PATH ...]", "--seal-json PATH"],
+          "exit_0": "Seal JSON written with manifest_sha256 and UTC lock timestamp."
+        },
+        {
+          "action": "verify",
+          "flags": ["--root PATH", "--seal-json PATH", "--results PATH [PATH ...]"],
+          "exit_0": "SEAL_VERIFIED (all locked digests match and results postdate seal).",
+          "exit_2": "FAIL_CLOSED_SEAL_VIOLATION (tampered manifest, mutated/missing file, or backdated result)."
+        }
+      ]
+    },
+    {
+      "name": "scalpel",
+      "module": "centaur_toolkit.scalpel_4cut",
+      "description": "4-Cut Falsification Scalpel: paired permutation, exact McNemar, Cut-4a decoys, Cut-4b Toggle-OFF identity.",
+      "subcommands": [
+        {
+          "action": "perm",
+          "input_schema": {"xs": "list[float]", "ys": "list[float]", "n_perm": "int (optional, default 1000)"},
+          "exit_0": "Returns mean_diff, ci95_diff, and two-sided p_perm_two_sided."
+        },
+        {
+          "action": "mcnemar",
+          "input_schema": {"a_pass": "list[bool|int]", "b_pass": "list[bool|int]"},
+          "exit_0": "Returns exact two-sided binomial p_exact_two_sided and discordant counts."
+        },
+        {
+          "action": "cut4a",
+          "input_schema": {"decoy_name": "str", "verifier_accepted": "bool", "proxy_passed": "bool (optional)"},
+          "exit_0": "FAIL_CLOSED (planted decoy rejected by verifier).",
+          "exit_2": "ESCAPED_AUDIT (verifier accepted planted decoy)."
+        },
+        {
+          "action": "cut4b",
+          "input_schema": {"baseline_outputs": "list[float]", "toggle_off_outputs": "list[float]", "max_abs_tol": "float (optional, default 0.0)"},
+          "exit_0": "PASS (max_abs_diff <= max_abs_tol).",
+          "exit_2": "DRIFT_DETECTED."
+        }
+      ]
+    },
+    {
+      "name": "radar",
+      "module": "centaur_toolkit.radar_wrapper",
+      "description": "Layer-2 Bubble-Edge Radar (TW1-TW4) with hard-coded certifies_zero_unknowns=false.",
+      "subcommands": [
+        {
+          "action": "selftest",
+          "flags": [],
+          "exit_0": "All four tripwires fire on planted anomalies with certifies_zero_unknowns=false.",
+          "exit_2": "Selftest failure."
+        },
+        {
+          "action": "tw1",
+          "input_schema": {"observations": "list[str]"},
+          "exit_0": "Returns Good-Turing missing_mass_n1_over_n, Wilson/bootstrap CI, and Chao1 lower bound."
+        },
+        {
+          "action": "tw2",
+          "input_schema": {"residuals": "list[float]", "covariates": "dict[str, list] (optional)"},
+          "exit_0": "Returns Bonferroni-controlled lag-1, Spearman, Kruskal-Wallis H, and binned MI."
+        },
+        {
+          "action": "tw3",
+          "input_schema": {"replicate_groups": "list[list[float]]", "sigma0": "float (optional)", "baseline_var": "float (optional)", "baseline_df": "int (optional)"},
+          "exit_0": "Returns bit-parity, chi-square, or F-ratio variance excess audit."
+        },
+        {
+          "action": "tw4",
+          "input_schema": {"verdicts_a": "list[int|bool]", "verdicts_b": "list[int|bool]", "scores_a": "list[float] (optional)", "scores_b": "list[float] (optional)"},
+          "exit_0": "Returns binary disagreement rate, false-green rate, Cohen's kappa, and Spearman rho."
+        }
+      ]
+    },
+    {
+      "name": "pke",
+      "module": "centaur_toolkit.pke_costing_gate",
+      "description": "5-Action Optimal Stopping DP, PKE traffic-light bounds, kink-aware Foveated Sensitivity Beam, MVQ bounds, accuracy costing, and quantization Pareto knee.",
+      "subcommands": [
+        {
+          "action": "dp",
+          "input_schema": {"p": "float", "reward": "float", "loss": "float", "c_ask_0": "float", "c_ask_future": "float", "eta": "float", "d_wait": "float", "horizon": "int (optional)"},
+          "exit_0": "Returns optimal_action, optimal_value, N_hold*, and lambda_rot*."
+        },
+        {
+          "action": "sandwich",
+          "input_schema": {"evpi_lo": "float", "evpi_hi": "float", "c_ask_0": "float", "c_ask_1_lo": "float", "c_ask_1_hi": "float", "eta_lo": "float", "eta_hi": "float", "d_total_lo": "float", "d_total_hi": "float"},
+          "exit_0": "GREEN (CERTIFIED_HOLD_UNTIL) or BLUE (CERTIFIED_ACT_OR_ASK_NOW).",
+          "exit_2": "ORANGE (AMBIGUITY_ZONE; run pke foveate)."
+        },
+        {
+          "action": "foveate",
+          "input_schema": {"evpi_bounds": "[lo, hi]", "c_ask_0": "float", "c_ask_1_bounds": "[lo, hi]", "eta_bounds": "[lo, hi]", "d_total_bounds": "[lo, hi]", "probe_costs": "dict[str, float] (optional)"},
+          "exit_0": "Initial gate already certified (GREEN/BLUE).",
+          "exit_2": "Initial gate is ORANGE; returns kink-aware ranked_parameters and recommended_mvq_target."
+        },
+        {
+          "action": "batch",
+          "input_schema": {"evpis": "list[float]", "delays": "list[float]", "c_fresh": "float (optional)", "alpha_convex": "float (optional)"},
+          "exit_0": "Returns optimal_k_star, ask_now_indices, and hold_until_fresh_indices."
+        },
+        {
+          "action": "mvq",
+          "input_schema": {"action_probs": "list[float]", "channel_noise_eps": "float (optional)", "c_bare": "float (optional)", "c_parity": "float (optional)", "l_misread": "float (optional)"},
+          "exit_0": "Returns noiseless H(A*), noisy H(A*)/(1-H2(eps)), and parity crossover band [eps_lo*, eps_hi*]."
+        },
+        {
+          "action": "accuracy",
+          "input_schema": {"l_err": "float", "n_reuses": "int (optional)"},
+          "exit_0": "Returns optimal internal a* (dC/da = L_err), asymptote flag, and external amortization N*."
+        },
+        {
+          "action": "quant-knee",
+          "input_schema": {"operating_points": "list[{name, bits, watts, tok_per_s, tokens_per_task, net_accuracy}]"},
+          "exit_0": "Returns optimal precision knee b*(tau) and false_savings_reversals."
+        }
+      ]
+    },
+    {
+      "name": "ledger",
+      "module": "centaur_toolkit.verified_ledger_core",
+      "description": "Fail-closed SQLite CAS, SHA-256 hash-chained audit log, replayed heads/wake verification, monotonic commit-or-keep, and triggered wake queue.",
+      "subcommands": [
+        {
+          "action": "commit",
+          "flags": ["--db PATH", "--input PATH|-"],
+          "input_schema": {"item_key": "str", "payload": "str", "metric": "float", "invariants_ok": "bool"},
+          "exit_0": "COMMITTED (monotonic advance).",
+          "exit_2": "KEEP_PREVIOUS (hard invariant failure or metric regression logged as tombstone)."
+        },
+        {
+          "action": "verify",
+          "flags": ["--db PATH"],
+          "exit_0": "INTEGRITY_OK (all CAS blobs, audit links, replayed heads, and replayed wake_queue match).",
+          "exit_2": "FAIL_CLOSED_INTEGRITY_ERROR."
+        },
+        {
+          "action": "hold",
+          "flags": ["--db PATH", "--input PATH|-"],
+          "input_schema": {"item_id": "str", "wake_condition": "str (non-empty)", "max_rot_deadline_utc": "ISO-8601 UTC str"},
+          "exit_0": "Hash-chained HOLD_UNTIL entry recorded."
+        },
+        {
+          "action": "poll",
+          "flags": ["--db PATH", "--input PATH|- (optional)"],
+          "input_schema": {"fired_triggers": "list[str] (optional)", "now_utc": "ISO-8601 UTC str (optional)"},
+          "exit_0": "Returns due_by_trigger, rot_deadline_expired, and still_holding lists."
+        }
+      ]
+    },
+    {
+      "name": "hygiene",
+      "module": "centaur_toolkit.audit_hygiene",
+      "description": "Tokenize zero-pragma scanner, multi-surface leak scanner (text, logs, and PNG tEXt/zTXt/compressed iTXt), clutter detector, and anti-slop Markdown linter.",
+      "subcommands": [
+        {
+          "action": "scan",
+          "flags": ["--target DIR"],
+          "exit_0": "HYGIENE_OK (0 leaks, 0 clutter, 0 pragma exclusions).",
+          "exit_2": "HYGIENE_VIOLATION."
+        },
+        {
+          "action": "lint",
+          "flags": ["--target FILE.md"],
+          "exit_0": "DESLOP_PASS (0 issues).",
+          "exit_2": "DESLOP_FAIL."
+        }
+      ]
+    },
+    {
+      "name": "energy",
+      "module": "centaur_toolkit.standard_candle_energy",
+      "description": "Standard-Candle Joules / Verified Net-Correct (+1/-1/0) and 0.000685 nats cross-family Safe-KLD ceiling.",
+      "subcommands": [
+        {
+          "action": "candle",
+          "input_schema": {"total_joules": "float (or power_trace: list[[t_s, watts]])", "total_tokens": "int", "n_correct": "int", "n_wrong": "int", "n_abstained": "int (optional)", "baseline_tokens": "int (optional)", "baseline_mtp_accept": "float (optional)", "actual_mtp_accept": "float (optional)"},
+          "exit_0": "Returns joules_per_net_correct, thinking_double_tax_multiplier, Landauer/HBM context, and calibrated_reference_artifact_not_cosmic_law=true."
+        },
+        {
+          "action": "safe-kld",
+          "input_schema": {"kld_nats": "float", "horizon": "int (optional, default 24)", "p_err_observed": "float (optional)"},
+          "exit_0": "SAFE_90PCT_CEILING (kld_nats <= 0.000685 nats).",
+          "exit_2": "Exceeds 0.000685 nats ceiling (BORDERLINE, FALSE_GREEN_RISK_ZONE, or SEVERE_COLLAPSE_ZONE)."
+        }
+      ]
+    },
+    {
+      "name": "breaker",
+      "module": "centaur_toolkit.circuit_breaker",
+      "description": "Domain-agnostic bad-loop circuit breaker: state-hash cycles, stagnation escalation, Self-Copy Confidence Trap, and monotonic commit-or-keep.",
+      "subcommands": [
+        {
+          "action": "check",
+          "input_schema": {"steps": "list[{score, state|state_hash, confidence (optional), invariants_ok (optional), truncated (optional)}]", "max_stagnant": "int (optional, default 2)", "min_improve": "float (optional)", "conf_jump_threshold": "float (optional, default 0.15)"},
+          "exit_0": "CONTINUE (no breaker tripped).",
+          "exit_2": "HALT_ESCALATE (CYCLE_DETECTED, STAGNATION_ESCALATE, or SELF_COPY_CONFIDENCE_TRAP)."
+        },
+        {
+          "action": "commit-or-keep",
+          "input_schema": {"best_state": "dict|null", "candidate_state": "dict", "min_improve": "float (optional)", "strict_improve": "bool (optional)"},
+          "exit_0": "COMMIT (monotonic advance with passing invariants).",
+          "exit_2": "KEEP_PRIOR (failed invariant, truncated/empty candidate, or score regression)."
+        }
+      ]
+    },
+    {
+      "name": "demo",
+      "module": "centaur_toolkit.cli",
+      "description": "Runs zero-mock end-to-end verification across all 8 toolkit tools in an isolated temporary directory.",
+      "subcommands": [
+        {
+          "action": "(none)",
+          "flags": [],
+          "exit_0": "demo_passed=true across all 8 tools.",
+          "exit_2": "Self-verification failure."
+        }
+      ]
+    }
+  ]
+}
