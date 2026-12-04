@@ -79,7 +79,19 @@ centaur-kit breaker commit-or-keep --input proposal_pair.json
 
 ---
 
-## 3. Epistemic Invariants and Open-Science Credits
+## 3. Live Hardware Dogfood (`luka0x12/Lyra-326M` on RTX 4090)
+
+Every tool in `centaur-toolkit` (`v0.2.0`) was verified end-to-end on real GPU inference against an independent small open model family — `luka0x12/Lyra-326M-base` and `luka0x12/Lyra-326M-Instruct` (Apache-2.0 code, CC-BY-NC-4.0 weights; `326,160,384` parameters, `219/219` tensors pre/post SHA-256 identical, Cut-4b Toggle-OFF `0.0` KLD and `0` `uint16` diffs across `180` disjoint evaluation items per checkpoint):
+
+![Live RTX 4090 dogfood of Centaur Toolkit on luka0x12/Lyra-326M](docs/assets/lyra_326m_dogfood_rtx4090.png)
+
+- **Self-copy confidence trap & Tool `#8` Circuit Breaker (`SUPPORTED`):** Multi-turn retries echoing the model's own wrong answer inflated wrong-answer confidence by `+27.19 pp` on Base (`50.94% -> 78.13%`, `100.0%` persistence, accuracy falling `23.89% -> 5.56%` at `7.84x` tokens) and `+34.83 pp` on Instruct (`54.91% -> 89.74%`, `99.26%` persistence at `11.07x` tokens, `p = 0.000999`). `circuit_breaker.py` caught `100.0%` of runaway wrong loops with `0` false kills on valid recoveries in both verifier-backed and zero-oracle blind modes, cutting retry tokens by `48.67%` (Base) and `59.39%` (Instruct) while monotonic `commit_or_keep` blocked `95` Base and `9` Instruct regressions.
+- **Wall-to-wall Standard Candle (`18.8-19.5 Hz` RTX 4090 power):** All six closed-book arms finished with net score `<= 0` (`NET_COLLAPSE`, infinite energy per net-correct answer). Pairing `Lyra-326M-Instruct` with `verified_ledger_core.py` (`closed_book_conflation = false`, `663` hash-chained audit entries, `INTEGRITY_OK`) flipped net score positive (`+26` net correct, `30` clean abstentions) at `97.00 J/net` gross (`87.53 J/net` above `4.92 W` cold idle; `71.94 J/net` above `13.03 W` warm post-run idle).
+- **Honest `PKE` negative finding & threshold audit (`FALSIFIED`):** Direct closed-book accuracy was `23.89%` (Base) and `24.44%` (Instruct). Under the locked costing parameters (`d_total = 0.14`, `eta = 0.65`), the `BLUE` direct-answer ceiling required `p > 0.7846`, routing `180/180` items on both models to `HOLD_UNTIL_LEDGER` (`0.0000` net score, tying the matched-budget Cut-4a random abstainer, `p = 1.000`) — including `10/180` Base items in `(0.50, 0.695]` that were `10/10` accurate. Bubble-Edge Radar `TW4` independently confirmed a `60.71%` (`34/56`) false-green rate for naive confidence thresholding (`conf >= 0.65`, `kappa = 0.146`, `certifies_zero_unknowns = false`).
+
+---
+
+## 4. Epistemic Invariants and Open-Science Credits
 
 1. **Non-certification of unknowns:** Every Radar output hard-codes `certifies_zero_unknowns = false` and `absence_of_alarm_is_not_proof_of_completeness = true`. Passing all eight checks verifies internal consistency and tested failure boundaries only; unmodeled failure modes remain possible.
 2. **Calibrated artifact, not cosmic law:** `Joules / Verified Net-Correct` hard-codes `calibrated_reference_artifact_not_cosmic_law = true`. It applies strictly to blind or procedural, net-scored (`+1/-1/0`), wall-to-wall power-integrated workloads.
