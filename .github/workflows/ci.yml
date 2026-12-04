@@ -28,8 +28,10 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python -B -m unittest discover -s tests -v
 
-      - name: Install package with zero external dependencies
-        run: pip install --no-deps --no-build-isolation .
+      - name: Install package with zero external runtime dependencies
+        run: |
+          pip install --no-deps .
+          python -B -c "import importlib.metadata as m; reqs = m.requires('centaur-toolkit') or []; assert reqs == [], reqs"
 
       - name: Run end-to-end CLI demo
         env:

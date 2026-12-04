@@ -30,8 +30,8 @@ For complete mathematical derivations, phase-boundary equations, and the dense q
 Zero external dependencies. Requires only Python `3.10+`:
 
 ```bash
-# Install locally with zero third-party dependencies
-pip install --no-deps --no-build-isolation .
+# Install locally with zero third-party runtime dependencies
+pip install --no-deps .
 
 # Run end-to-end zero-mock self-verification across all 8 tools
 centaur-kit demo
