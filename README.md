@@ -1,5 +1,8 @@
 # Centaur Toolkit
 
+> **Status: Superseded by [Atlas3DSS/frm-tools](https://github.com/Atlas3DSS/frm-tools).**
+> Active development of the domain-agnostic falsification tools moved to `Atlas3DSS/frm-tools` after independent blind audits identified fail-closed, statistical, and hygiene seams in these eight v0.2.0 modules (archived with audit summaries under `context_failed_1x/` in `frm-tools`). This repository remains public intentionally so researchers starting from this initial commit can inspect its assumptions or explore paths we may have missed.
+
 ## What We Cannot Say
 
 - **Unseen unknowns (`certifies_zero_unknowns: false`):** Passing all eight CLI tools (`seal`, `scalpel`, `radar`, `pke`, `ledger`, `hygiene`, `energy`, `breaker`) and `centaur-kit demo` verifies only the encoded predicates and four Layer-2 Radar tripwires (`TW1`–`TW4`). Every Radar output hard-codes `certifies_zero_unknowns: false` and `absence_of_alarm_is_not_proof_of_completeness: true`; unmodeled failure modes, covert leaks outside configured regex patterns, and unsealed external state remain outside this event horizon.
