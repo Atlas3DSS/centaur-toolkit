@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
-"""Tool 6: Audit Hygiene — Pragma-Free Strict Coverage, Leak Scanner (incl. PNG) & Anti-Slop Linter.
+"""Check coverage, workspace files, PNG metadata and Markdown.
 
-Pure Python stdlib verification hygiene tool:
-  1. Tokenize-based pragma exclusion scanner (strict zero `# pragma: no cover`).
-  2. Strict stdlib AST + `trace` executable-line coverage verifier (>= threshold),
-     safely preserving any outer sys.settrace hook.
-  3. Multi-surface leak scanner across source, Markdown, JSON, JSONL, text, logs,
-     AND PNG tEXt / zTXt / compressed & uncompressed iTXt metadata chunks.
-  4. Anti-slop Markdown prose linter.
+Coverage checks tokenize Python comments and compare executed lines to
+statements in the syntax tree. Leak checks use configured regular
+expressions on text and supported PNG metadata.
 """
+
 from __future__ import annotations
 
 import ast
@@ -24,17 +21,36 @@ import zlib
 from pathlib import Path
 from typing import Any, Sequence
 
-
 SCHEMA = "centaur-audit-hygiene-v2"
 PRAGMA_TOKEN = "pragma:" + " no cover"
 
-# Construct sensitive path/IP/ticket patterns safely so this scanner stays leak-free itself
+# Split sensitive patterns so the scanner can check its own source.
 _LEAK_RULES: list[tuple[str, str]] = [
-    ("unix_home_path", r"(?:" + r"/ho" + r"me/" + r"|" + r"/m" + r"nt/" + r"|" + r"/Us" + r"ers/" + r")[A-Za-z0-9._/-]+"),
+    (
+        "unix_home_path",
+        r"(?:"
+        + r"/ho"
+        + r"me/"
+        + r"|"
+        + r"/m"
+        + r"nt/"
+        + r"|"
+        + r"/Us"
+        + r"ers/"
+        + r")[A-Za-z0-9._/-]+",
+    ),
     ("win_user_path", r"[A-Za-z]:\\" + r"Users\\" + r"[A-Za-z0-9._\\-]+"),
     ("tailscale_domain", r"\b[a-zA-Z0-9-]+\.ts\.net\b"),
-    ("cgnat_tailscale_ip", r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b"),
-    ("rfc1918_private_ip", r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b"),
+    (
+        "cgnat_tailscale_ip",
+        r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b",
+    ),
+    (
+        "rfc1918_private_ip",
+        r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
+        r"|192\.168\.\d{1,3}\.\d{1,3}"
+        r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b",
+    ),
     ("internal_ticket_id", r"#(?:1[0-9]{3}|2[0-9]{3})\b"),
     ("receipt_handle", r"\batt-[0-9a-f]{8}\b"),
     ("internal_sb_cmd", r"\bsb\s+(?:send|run|work|attest|jobs|agents)\b"),
@@ -43,20 +59,41 @@ _LEAK_RULES: list[tuple[str, str]] = [
 _SLOP_RULES: list[tuple[str, str]] = [
     ("exclamation_prose", r"[A-Za-z0-9\)]!(?:\s|$)"),
     ("ai_antithesis", r"This isn't [^.]{1,50}\s+[—–-]\s+it's "),
-    ("rhetorical_filler", r"(?:Sounds obvious, right\?|And here's the kicker:|Here's why that matters:)"),
+    (
+        "rhetorical_filler",
+        r"(?:Sounds obvious, right\?|And here's the kicker:"
+        r"|Here's why that matters:)",
+    ),
     ("hype_adjective", r"\b(?:rock-solid|game-changing|bulldoze|trivially)\b"),
-    ("promo_header", r"Why Choose|Explain Like I'm 5|Cool Things to Explore|Extra Goodies"),
+    (
+        "promo_header",
+        r"Why Choose|Explain Like I'm 5|Cool Things to Explore|Extra Goodies",
+    ),
 ]
 
 
 def scan_pragma_exclusions(py_files: Sequence[Path]) -> dict[str, Any]:
-    """Use Python tokenize to detect pragma-no-cover comments (ignores string literals)."""
+    """Find coverage exclusions in Python comment tokens.
+
+    Args:
+        py_files: UTF-8 Python sources to tokenize.
+
+    Returns:
+        File count, matching comments with line numbers and a pass flag.
+
+    Raises:
+        OSError: A source cannot be read.
+        tokenize.TokenError: Tokenization fails on incomplete input.
+    """
     findings: list[dict[str, Any]] = []
     for path in py_files:
         src = path.read_text(encoding="utf-8")
         tokens = tokenize.generate_tokens(io.StringIO(src).readline)
         for tok in tokens:
-            if tok.type == tokenize.COMMENT and PRAGMA_TOKEN in tok.string.lower():
+            if (
+                tok.type == tokenize.COMMENT
+                and PRAGMA_TOKEN in tok.string.lower()
+            ):
                 findings.append(
                     {
                         "file": path.name,
@@ -77,7 +114,19 @@ def scan_pragma_exclusions(py_files: Sequence[Path]) -> dict[str, Any]:
 
 
 def _ast_executable_lines(path: Path) -> set[int]:
-    """Return executable statement line numbers, auto-excluding only if __name__ == '__main__'."""
+    """Collect statement lines for the coverage denominator.
+
+    Args:
+        path: Python source file to parse.
+
+    Returns:
+        One-based starting lines excluding standalone strings and blocks
+        guarded by comparisons with __name__ on the left.
+
+    Raises:
+        SyntaxError: The source cannot be parsed.
+        OSError: The source cannot be read.
+    """
     src = path.read_text(encoding="utf-8")
     tree = ast.parse(src, filename=str(path))
     excluded: set[int] = set()
@@ -105,8 +154,20 @@ def _ast_executable_lines(path: Path) -> set[int]:
     return exec_lines - excluded
 
 
-def _exec_under_trace(test_path: Path) -> tuple[int, dict[tuple[str, int], int]]:
-    """Execute a unittest script under stdlib trace while preserving any outer sys.settrace hook."""
+def _exec_under_trace(
+    test_path: Path,
+) -> tuple[int, dict[tuple[str, int], int]]:
+    """Trace a test script and restore the caller's arguments and hook.
+
+    Args:
+        test_path: Script to run as the main module.
+
+    Returns:
+        Exit code and hit counts keyed by filename and line number.
+
+    Raises:
+        OSError: The script cannot be read.
+    """
     prev_trace = sys.gettrace()
     tracer = trace.Trace(count=True, trace=False)
     old_argv = sys.argv[:]
@@ -115,7 +176,11 @@ def _exec_under_trace(test_path: Path) -> tuple[int, dict[tuple[str, int], int]]
     try:
         tracer.runfunc(runpy.run_path, str(test_path), run_name="__main__")
     except SystemExit as exc:
-        exit_code = int(exc.code) if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        exit_code = (
+            int(exc.code)
+            if isinstance(exc.code, int)
+            else (0 if exc.code is None else 1)
+        )
     finally:
         sys.argv = old_argv
         sys.settrace(prev_trace)
@@ -128,7 +193,22 @@ def run_strict_coverage(
     target_files: Sequence[Path],
     threshold: float = 90.0,
 ) -> dict[str, Any]:
-    """Run unittest script under stdlib trace and verify pragma-free >= threshold coverage."""
+    """Check each target against a coverage threshold without pragmas.
+
+    Args:
+        test_script: Test script to execute under the standard library
+            tracer.
+        target_files: Python sources to scan and measure.
+        threshold: Minimum percentage of statement lines hit in each file.
+
+    Returns:
+        Status, pragma findings and available coverage figures by file.
+        Exclusions and test failures stop measurement early.
+
+    Raises:
+        OSError: A required file cannot be read.
+        SyntaxError: Source code cannot be parsed.
+    """
     targets = [p.resolve() for p in target_files]
     pragma_rep = scan_pragma_exclusions(targets)
     if not pragma_rep["passed"]:
@@ -206,9 +286,28 @@ def run_strict_coverage(
     }
 
 
-def scan_leaks_text(text: str, *, source_name: str = "<text>", extra_patterns: Sequence[str] = ()) -> list[dict[str, Any]]:
-    """Scan UTF-8 text for private paths, Tailscale/RFC1918 IPs, ticket IDs, or custom patterns."""
-    rules = list(_LEAK_RULES) + [(f"custom_{i}", pat) for i, pat in enumerate(extra_patterns)]
+def scan_leaks_text(
+    text: str,
+    *,
+    source_name: str = "<text>",
+    extra_patterns: Sequence[str] = (),
+) -> list[dict[str, Any]]:
+    """Find configured patterns in text, ignoring case.
+
+    Args:
+        text: Content to scan one line at a time.
+        source_name: Source label to attach to each match.
+        extra_patterns: Additional regular expressions to check.
+
+    Returns:
+        First match per rule and line, with source and rule name.
+
+    Raises:
+        re.error: A supplied regular expression is invalid.
+    """
+    rules = list(_LEAK_RULES) + [
+        (f"custom_{i}", pat) for i, pat in enumerate(extra_patterns)
+    ]
     hits: list[dict[str, Any]] = []
     for lineno, line in enumerate(text.splitlines(), start=1):
         for rule_name, pat in rules:
@@ -226,7 +325,18 @@ def scan_leaks_text(text: str, *, source_name: str = "<text>", extra_patterns: S
 
 
 def _decode_png_itxt(data: bytes) -> str:
-    """Parse W3C PNG iTXt chunk, decompressing with zlib when compression_flag == 1."""
+    """Decode the text in a PNG iTXt payload.
+
+    Args:
+        data: Chunk bytes without length, type or checksum.
+
+    Returns:
+        Keyword and text, falling back to decoded bytes for incomplete
+        fields.
+
+    Raises:
+        zlib.error: A compressed body cannot be decompressed.
+    """
     nul1 = data.find(b"\x00")
     if nul1 != -1 and nul1 + 3 <= len(data):
         kw = data[:nul1].decode("latin-1", errors="replace")
@@ -247,8 +357,22 @@ def _decode_png_itxt(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def scan_png_metadata_leaks(png_path: Path, *, extra_patterns: Sequence[str] = ()) -> list[dict[str, Any]]:
-    """Parse raw PNG chunks and scan tEXt, zTXt, and (compressed or raw) iTXt payloads for leaks."""
+def scan_png_metadata_leaks(
+    png_path: Path, *, extra_patterns: Sequence[str] = ()
+) -> list[dict[str, Any]]:
+    """Scan PNG tEXt, zTXt and iTXt chunks for leaks.
+
+    Args:
+        png_path: Image file to inspect.
+        extra_patterns: Additional regular expressions to match.
+
+    Returns:
+        Leak findings from text metadata, including compressed chunks.
+
+    Raises:
+        ValueError: The file lacks the PNG signature.
+        OSError: The image cannot be read.
+    """
     raw = png_path.read_bytes()
     if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError(f"Not a valid PNG signature: {png_path}")
@@ -267,7 +391,9 @@ def scan_png_metadata_leaks(png_path: Path, *, extra_patterns: Sequence[str] = (
             nul = data.find(b"\x00")
             if nul != -1 and nul + 2 <= len(data):
                 key = data[:nul].decode("latin-1", errors="replace")
-                body = zlib.decompress(data[nul + 2 :]).decode("utf-8", errors="replace")
+                body = zlib.decompress(data[nul + 2 :]).decode(
+                    "utf-8", errors="replace"
+                )
                 text_payload = f"{key}: {body}"
         elif ctype == b"iTXt":
             text_payload = _decode_png_itxt(data)
@@ -284,8 +410,23 @@ def scan_png_metadata_leaks(png_path: Path, *, extra_patterns: Sequence[str] = (
     return hits
 
 
-def lint_markdown_prose(md_path: Path, *, extra_leak_patterns: Sequence[str] = ()) -> dict[str, Any]:
-    """Check a public Markdown file for AI slop, telemetry walls, and private leaks."""
+def lint_markdown_prose(
+    md_path: Path, *, extra_leak_patterns: Sequence[str] = ()
+) -> dict[str, Any]:
+    """Check Markdown prose for filler, dense metrics and leaks.
+
+    Args:
+        md_path: UTF-8 Markdown file to scan outside fenced code blocks.
+        extra_leak_patterns: Additional regular expressions for sensitive
+            content.
+
+    Returns:
+        Pass flag and list of issues with file, line, rule and match.
+
+    Raises:
+        OSError: The Markdown file cannot be read.
+        re.error: A supplied regular expression is invalid.
+    """
     text = md_path.read_text(encoding="utf-8")
     issues: list[dict[str, Any]] = []
     in_code = False
@@ -301,7 +442,14 @@ def lint_markdown_prose(md_path: Path, *, extra_leak_patterns: Sequence[str] = (
             target = check_excl if rule_name == "exclamation_prose" else line
             m = re.search(pat, target, flags=re.IGNORECASE)
             if m:
-                issues.append({"file": md_path.name, "line": lineno, "rule": rule_name, "match": m.group(0)})
+                issues.append(
+                    {
+                        "file": md_path.name,
+                        "line": lineno,
+                        "rule": rule_name,
+                        "match": m.group(0),
+                    }
+                )
         if not stripped.startswith("|") and not stripped.startswith("#"):
             words = len(stripped.split())
             ticks = len(re.findall(r"`[^`]+`", stripped))
@@ -314,8 +462,17 @@ def lint_markdown_prose(md_path: Path, *, extra_leak_patterns: Sequence[str] = (
                         "match": f"{words} words / {ticks} spans",
                     }
                 )
-        for leak in scan_leaks_text(line, source_name=md_path.name, extra_patterns=extra_leak_patterns):
-            issues.append({"file": md_path.name, "line": lineno, "rule": leak["rule"], "match": leak["match"]})
+        for leak in scan_leaks_text(
+            line, source_name=md_path.name, extra_patterns=extra_leak_patterns
+        ):
+            issues.append(
+                {
+                    "file": md_path.name,
+                    "line": lineno,
+                    "rule": leak["rule"],
+                    "match": leak["match"],
+                }
+            )
 
     passed = len(issues) == 0
     return {
@@ -334,20 +491,49 @@ def scan_workspace_hygiene(
     extra_leak_patterns: Sequence[str] = (),
     exclude_filenames: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Scan a workspace for leaks (text, logs, & PNG metadata), clutter, and pragma exclusions."""
+    """Inspect workspace files for clutter, leaks and exclusions.
+
+    Args:
+        root_dir: Directory to scan recursively, skipping Git metadata.
+        extra_leak_patterns: Additional patterns for text files and PNG
+            metadata.
+        exclude_filenames: Basenames to skip when scanning contents.
+
+    Returns:
+        Combined verdict, clutter paths, leak findings and pragma report.
+
+    Raises:
+        OSError: A selected file cannot be read.
+        ValueError: A PNG signature is invalid.
+    """
     root = root_dir.resolve()
     excluded = set(exclude_filenames)
     clutter: list[str] = []
     leak_hits: list[dict[str, Any]] = []
     py_files: list[Path] = []
-    text_exts = {".md", ".txt", ".json", ".jsonl", ".py", ".sh", ".csv", ".yaml", ".yml", ".toml", ".log"}
+    text_exts = {
+        ".md",
+        ".txt",
+        ".json",
+        ".jsonl",
+        ".py",
+        ".sh",
+        ".csv",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".log",
+    }
 
     for p in sorted(root.rglob("*")):
         rel_parts = p.relative_to(root).parts
         if ".git" in rel_parts:
             continue
         rel = p.relative_to(root).as_posix()
-        if p.name in ("__pycache__", ".lake") or p.suffix in (".pyc", ".olean"):
+        if p.name in ("__pycache__", ".lake") or p.suffix in (
+            ".pyc",
+            ".olean",
+        ):
             clutter.append(rel)
             continue
         if not p.is_file() or p.name in excluded:
@@ -355,13 +541,23 @@ def scan_workspace_hygiene(
         if p.suffix == ".py":
             py_files.append(p)
         if p.suffix.lower() == ".png":
-            leak_hits.extend(scan_png_metadata_leaks(p, extra_patterns=extra_leak_patterns))
+            leak_hits.extend(
+                scan_png_metadata_leaks(p, extra_patterns=extra_leak_patterns)
+            )
         elif p.suffix.lower() in text_exts:
             content = p.read_text(encoding="utf-8", errors="replace")
-            leak_hits.extend(scan_leaks_text(content, source_name=rel, extra_patterns=extra_leak_patterns))
+            leak_hits.extend(
+                scan_leaks_text(
+                    content,
+                    source_name=rel,
+                    extra_patterns=extra_leak_patterns,
+                )
+            )
 
     pragma_rep = scan_pragma_exclusions(py_files)
-    passed = (len(clutter) == 0) and (len(leak_hits) == 0) and pragma_rep["passed"]
+    passed = (
+        (len(clutter) == 0) and (len(leak_hits) == 0) and pragma_rep["passed"]
+    )
     return {
         "schema": SCHEMA,
         "status": "HYGIENE_OK" if passed else "HYGIENE_VIOLATION",

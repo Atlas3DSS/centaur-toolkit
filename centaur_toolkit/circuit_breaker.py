@@ -1,33 +1,37 @@
 #!/usr/bin/env python3
-"""Tool 8: Domain-Agnostic Bad-Loop Circuit Breaker & Self-Copy Confidence Trap Detector.
+"""Detect cycles, stagnation and rising confidence in retry loops.
 
-Pure Python stdlib guard for iterative agent/solver retry loops:
-  1. Repeated State-Hash Cycle Detection (`CYCLE_DETECTED`): trips immediately when
-     an agent revisits an exact canonical state hash it has already tried.
-  2. Stagnation Escalation (`STAGNATION_ESCALATE`): trips after `max_stagnant`
-     (default 2) consecutive attempts with `delta_score <= min_improve` or failed
-     invariants, preventing unbounded compute burn.
-  3. Self-Copy Confidence Trap (`SELF_COPY_CONFIDENCE_TRAP`): trips when reported
-     confidence jumps (`confidence_delta >= conf_jump_threshold`) while verified
-     external score fails to improve (`delta_score <= 0.0`) — catching multi-turn
-     self-reinforcing overconfidence without external evidence.
-  4. Monotonic Commit-or-Keep Gate (`commit_or_keep`): retries are proposals, never
-     automatic replacements; degraded, truncated, empty, or invariant-failing
-     candidates are rejected while preserving the verified prior state.
+A repeated state hash triggers a cycle alarm. Stagnation counts consecutive
+attempts that fail to improve on the best valid score by the required
+margin. A confidence jump without a score gain triggers the self-copy alarm.
+The separate commit gate chooses which state to retain.
 """
+
 from __future__ import annotations
 
 import hashlib
 import json
 from typing import Any, Sequence
 
-
 SCHEMA = "centaur-circuit-breaker-v1"
 
 
 def canonical_state_hash(state: Any) -> str:
-    """Deterministic SHA-256 over canonical JSON representation of a step state."""
-    raw = json.dumps(state, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    """Hash a state using compact JSON with sorted keys.
+
+    Args:
+        state: JSON-serializable state to compare across attempts.
+
+    Returns:
+        Lowercase SHA-256 digest of the UTF-8 representation.
+
+    Raises:
+        TypeError: The state contains an unsupported JSON type.
+        ValueError: The state contains a cycle or non-finite number.
+    """
+    raw = json.dumps(
+        state, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -38,7 +42,22 @@ def commit_or_keep(
     min_improve: float = 0.0,
     strict_improve: bool = False,
 ) -> dict[str, Any]:
-    """Monotonic commit-or-keep gate rejecting degraded, truncated, or invariant-failing retries."""
+    """Decide whether a retry can replace the best verified state.
+
+    Args:
+        best_state: Prior scored state, or None for the first proposal.
+        candidate_state: Scored proposal with optional hash and validity
+            flags.
+        min_improve: Required score gain over the prior state.
+        strict_improve: Require a gain strictly above the threshold.
+
+    Returns:
+        Decision, reason, score change, candidate hash and active state.
+
+    Raises:
+        ValueError: The proposal lacks a score or a score string is invalid.
+        KeyError: The prior state lacks a score.
+    """
     if "score" not in candidate_state:
         raise ValueError("candidate_state must include numeric 'score'")
 
@@ -46,7 +65,10 @@ def commit_or_keep(
     invariants_ok = bool(candidate_state.get("invariants_ok", True))
     truncated = bool(candidate_state.get("truncated", False))
     empty = bool(candidate_state.get("empty", False))
-    cand_hash = str(candidate_state.get("state_hash") or canonical_state_hash(candidate_state))
+    cand_hash = str(
+        candidate_state.get("state_hash")
+        or canonical_state_hash(candidate_state)
+    )
 
     prev_score = float(best_state["score"]) if best_state is not None else None
     delta = (cand_score - prev_score) if prev_score is not None else cand_score
@@ -73,7 +95,9 @@ def commit_or_keep(
         }
 
     if prev_score is not None:
-        improved = (delta > min_improve) if strict_improve else (delta >= min_improve)
+        improved = (
+            (delta > min_improve) if strict_improve else (delta >= min_improve)
+        )
         if not improved:
             return {
                 "schema": SCHEMA,
@@ -103,7 +127,23 @@ def evaluate_loop_trace(
     min_improve: float = 1e-9,
     conf_jump_threshold: float = 0.15,
 ) -> dict[str, Any]:
-    """Inspect a sequence of iterative attempts and trip on cycles, stagnation, or self-copy traps."""
+    """Check attempts for cycles, stalled progress and confidence jumps.
+
+    Args:
+        steps: Ordered scores with optional state, confidence and validity
+            flags.
+        max_stagnant: Consecutive failures to improve before escalation.
+        min_improve: Gain a valid step must exceed to reset the streak.
+        conf_jump_threshold: Minimum rise in confidence to flag when the
+            score fails to rise.
+
+    Returns:
+        Halt decision, alarm reasons, final streak and best valid step.
+
+    Raises:
+        ValueError: Steps are empty, a score is missing or the streak limit
+            is below one.
+    """
     if not steps:
         raise ValueError("steps must be non-empty")
     if max_stagnant < 1:
@@ -125,7 +165,11 @@ def evaluate_loop_trace(
         score = float(step["score"])
         invariants_ok = bool(step.get("invariants_ok", True))
         truncated = bool(step.get("truncated", False))
-        conf = float(step["confidence"]) if step.get("confidence") is not None else None
+        conf = (
+            float(step["confidence"])
+            if step.get("confidence") is not None
+            else None
+        )
 
         if "state_hash" in step and step["state_hash"] is not None:
             shash = str(step["state_hash"])
@@ -137,7 +181,9 @@ def evaluate_loop_trace(
         if shash in seen_hashes:
             if "CYCLE_DETECTED" not in triggered:
                 triggered.append("CYCLE_DETECTED")
-            reasons.append(f"step={idx}:revisited_state_of_step={seen_hashes[shash]}")
+            reasons.append(
+                f"step={idx}:revisited_state_of_step={seen_hashes[shash]}"
+            )
         else:
             seen_hashes[shash] = idx
 
@@ -149,11 +195,16 @@ def evaluate_loop_trace(
                     if "SELF_COPY_CONFIDENCE_TRAP" not in triggered:
                         triggered.append("SELF_COPY_CONFIDENCE_TRAP")
                     reasons.append(
-                        f"step={idx}:conf_delta=+{conf_delta:.4f}:delta_score={delta_score:.4f}"
+                        f"step={idx}:conf_delta=+{conf_delta:.4f}"
+                        f":delta_score={delta_score:.4f}"
                     )
 
             best_ref = best_score if best_score is not None else prev_score
-            improved_best = invariants_ok and (not truncated) and ((score - best_ref) > min_improve)
+            improved_best = (
+                invariants_ok
+                and (not truncated)
+                and ((score - best_ref) > min_improve)
+            )
             if improved_best:
                 stagnant_streak = 0
             else:
@@ -161,7 +212,9 @@ def evaluate_loop_trace(
                 if stagnant_streak >= max_stagnant:
                     if "STAGNATION_ESCALATE" not in triggered:
                         triggered.append("STAGNATION_ESCALATE")
-                    reasons.append(f"step={idx}:stagnant_streak={stagnant_streak}")
+                    reasons.append(
+                        f"step={idx}:stagnant_streak={stagnant_streak}"
+                    )
 
         if invariants_ok and not truncated:
             if best_score is None or score > best_score:
@@ -182,5 +235,7 @@ def evaluate_loop_trace(
         "best_score": round(best_score, 6) if best_score is not None else None,
         "triggered_breakers": triggered,
         "reasons": reasons,
-        "recommended_action": "ESCALATE_OR_EXTERNAL_VERIFY" if halted else "CONTINUE_ITERATION",
+        "recommended_action": "ESCALATE_OR_EXTERNAL_VERIFY"
+        if halted
+        else "CONTINUE_ITERATION",
     }

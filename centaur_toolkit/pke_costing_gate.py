@@ -1,34 +1,19 @@
 #!/usr/bin/env python3
-"""Tool 4: Dense Question/Answer/Accuracy/Quantization Costing & Foveated PKE Gate.
+"""Choose when to answer, abstain, ask, wait or run another step.
 
-Pure Python stdlib engine preserving the complete verified decision-theoretic spine:
-  1. Unified 5-action Bellman optimal stopping:
-       {ANSWER, ABSTAIN, ASK_NOW, HOLD_UNTIL(trigger), LOOP_STEP (</think>)}
-     with zero-signal procrastination kill, downstream blocked-agent cutoff N_hold*,
-     untriggered rot cliff lambda_rot*, and T = 0 zero-horizon identity.
-  2. Closed-form Prior-Knowledge Epistemic (PKE) interval inference-bound sandwich:
-       GREEN  (CERTIFIED_HOLD_UNTIL)
-       BLUE   (CERTIFIED_ACT_OR_ASK_NOW)
-       ORANGE (AMBIGUITY_ZONE -> triggers Foveated Sensitivity Beam)
-  3. Kink-aware Foveated Sensitivity Beam (`foveate_ambiguity`): ranks uncertain
-     parameters across endpoints, midpoints, and interior piecewise-linear kinks
-     (c_ask_0, c_ask_1) by |dV/dx_i| * delta_x_i / probe_cost_i so non-monotonic
-     tent kinks never score zero leverage.
-  4. Attention-saturation convex batch scheduler (`schedule_attention_batch`):
-     exact urgency-loss Top-K* vs HOLD_UNTIL(fresh) split under convex fatigue.
-  5. Question / MVQ Information-Theoretic Bounds (`mvq_information_bounds`):
-     noiseless action-entropy floor H(A*), noisy channel floor H(A*)/(1 - H2(eps)),
-     exact bare-1-bit vs parity-checked crossover band [eps_lo*, eps_hi*], and
-     open-world Kolmogorov boundary.
-  6. Accuracy & Quantization Costing (`accuracy_costing_curve`, `detect_quantization_pareto_knee`):
-     optimal accuracy condition dC/da = L_err, internal asymptote vs external verification
-     amortization N*, and quantization false-savings Pareto knee b*(tau).
+The finite-horizon Bellman solver compares five actions. The Prior-Knowledge
+Epistemic (PKE) gates bound the value of waiting or looping over uncertain
+inputs. Sensitivity analysis prioritizes measurements when those bounds
+straddle zero.
+
+The remaining functions schedule batches of questions, bound question length
+and compare the costs of accuracy, verification and quantization.
 """
+
 from __future__ import annotations
 
 import math
 from typing import Any, Sequence
-
 
 SCHEMA = "centaur-pke-costing-gate-v2"
 
@@ -39,14 +24,34 @@ SCHEMA = "centaur-pke-costing-gate-v2"
 
 
 def abstention_threshold(reward: float, loss: float) -> float:
-    """Exact Bayes-optimal abstention cutoff p* = L / (R + L)."""
+    """Find the break-even probability for answering versus abstaining.
+
+    Args:
+        reward: Reward for a correct answer.
+        loss: Loss for an incorrect answer.
+
+    Returns:
+        Probability loss / (reward + loss).
+
+    Raises:
+        ValueError: Either payoff magnitude is nonpositive.
+    """
     if reward <= 0.0 or loss <= 0.0:
         raise ValueError("reward and loss must be strictly positive")
     return float(loss) / (float(reward) + float(loss))
 
 
 def evpi_binary(p: float, reward: float, loss: float) -> float:
-    """Exact Expected Value of Perfect Information: min(p * R, (1 - p) * L)."""
+    """Compute the expected value of perfect information.
+
+    Args:
+        p: Prior probability of a correct answer, clipped to [0, 1].
+        reward: Reward for a correct answer.
+        loss: Loss for an incorrect answer.
+
+    Returns:
+        The smaller of p times reward and (1 - p) times loss.
+    """
     p_c = min(1.0, max(0.0, float(p)))
     return min(p_c * float(reward), (1.0 - p_c) * float(loss))
 
@@ -57,7 +62,21 @@ def immediate_three_action_value(
     loss: float,
     c_ask_now: float,
 ) -> dict[str, Any]:
-    """Exact 3-action immediate value over {ANSWER, ABSTAIN, ASK_NOW}."""
+    """Compare answering, abstaining and asking immediately.
+
+    Args:
+        p: Prior probability of a correct answer, clipped to [0, 1].
+        reward: Reward for a correct answer.
+        loss: Loss for an incorrect answer.
+        c_ask_now: Cost of obtaining perfect information now.
+
+    Returns:
+        Utilities, best immediate action and value, information value and
+        abstention threshold.
+
+    Raises:
+        ValueError: Reward or loss is nonpositive.
+    """
     p_c = min(1.0, max(0.0, float(p)))
     u_ans = p_c * float(reward) - (1.0 - p_c) * float(loss)
     u_abs = 0.0
@@ -96,21 +115,78 @@ def solve_bellman_5action_dp(
     loop_rate: float = 0.0,
     loop_drift_closed_book: float = 0.0,
 ) -> dict[str, Any]:
-    """Exact finite-horizon Bellman DP over all 5 stopping actions."""
+    """Solve the finite-horizon decision problem by backward induction.
+
+    At horizon zero the solver chooses among ANSWER, ABSTAIN and ASK_NOW.
+    Earlier steps can also choose HOLD_UNTIL and, if enabled, LOOP_STEP.
+
+    Args:
+        p: Prior probability of a correct answer, clipped to [0, 1].
+        reward: Reward for a correct answer.
+        loss: Loss for an incorrect answer.
+        c_ask_0: Cost of asking at step zero.
+        c_ask_future: Cost of asking at later steps.
+        eta: Chance that a wait supplies perfect information.
+        d_wait: Direct cost of one wait.
+        n_blocked: Number of agents blocked by a wait.
+        c_burn: Cost per blocked agent per step.
+        lambda_rot: Probability of information going stale in one step.
+        l_rot: Loss if information goes stale.
+        horizon: Number of steps available before an immediate action is
+            required.
+        allow_loop: Include another internal reasoning step as an action.
+        c_tok: Cost of one internal step.
+        loop_p_max: Target success probability for learning.
+        loop_rate: Exponential approach rate toward the target.
+        loop_drift_closed_book: Additive probability change when learning is
+            inactive.
+
+    Returns:
+        Optimal action and value, gains over the immediate choice, delay
+        costs and one-step cutoffs for blocked agents and stale information.
+
+    Raises:
+        ValueError: The horizon is negative or either payoff is nonpositive.
+    """
     if horizon < 0:
         raise ValueError("horizon must be >= 0")
     p_c = min(1.0, max(0.0, float(p)))
     eta_c = min(1.0, max(0.0, float(eta)))
     lam_c = min(1.0, max(0.0, float(lambda_rot)))
-    d_total = float(d_wait) + float(n_blocked) * float(c_burn) + lam_c * float(l_rot)
-    zero_signal_blocked = (eta_c == 0.0) and (float(c_ask_future) >= float(c_ask_0)) and (d_total > 0.0)
+    d_total = (
+        float(d_wait) + float(n_blocked) * float(c_burn) + lam_c * float(l_rot)
+    )
+    zero_signal_blocked = (
+        (eta_c == 0.0)
+        and (float(c_ask_future) >= float(c_ask_0))
+        and (d_total > 0.0)
+    )
 
     def _ask_cost(t: int) -> float:
+        """Select the cost of asking at a given decision step.
+
+        Args:
+            t: Zero-based decision step.
+
+        Returns:
+            Initial cost at step zero or future cost otherwise.
+        """
         return float(c_ask_0) if t == 0 else float(c_ask_future)
 
     def _next_loop_p(p_cur: float) -> float:
+        """Update the success probability after one reasoning step.
+
+        Args:
+            p_cur: Current probability of a correct answer.
+
+        Returns:
+            Probability after exponential learning or additive drift.
+        """
         if loop_rate > 0.0 and loop_p_max > p_cur:
-            return min(1.0, p_cur + (loop_p_max - p_cur) * (1.0 - math.exp(-loop_rate)))
+            return min(
+                1.0,
+                p_cur + (loop_p_max - p_cur) * (1.0 - math.exp(-loop_rate)),
+            )
         return min(1.0, max(0.0, p_cur + float(loop_drift_closed_book)))
 
     p_by_k: list[float] = [p_c]
@@ -120,6 +196,15 @@ def solve_bellman_5action_dp(
     memo: dict[tuple[int, int], tuple[float, str]] = {}
 
     def _dp(t: int, k_loop: int) -> tuple[float, str]:
+        """Solve and cache the best continuation from one state.
+
+        Args:
+            t: Elapsed decision steps.
+            k_loop: Internal reasoning steps already taken.
+
+        Returns:
+            Optimal remaining value and action at this state.
+        """
         key = (t, k_loop)
         if key in memo:
             return memo[key]
@@ -129,7 +214,11 @@ def solve_bellman_5action_dp(
         best_act = str(imm["best_3act_action"])
         if t < horizon:
             v_next_same, _ = _dp(t + 1, k_loop)
-            q_hold = eta_c * (pk * float(reward)) + (1.0 - eta_c) * v_next_same - d_total
+            q_hold = (
+                eta_c * (pk * float(reward))
+                + (1.0 - eta_c) * v_next_same
+                - d_total
+            )
             if q_hold > best_val + 1e-12:
                 best_val = q_hold
                 best_act = "HOLD_UNTIL"
@@ -152,7 +241,9 @@ def solve_bellman_5action_dp(
         delta_loop: float | None = 0.0
     else:
         v1_same, _ = _dp(1, 0)
-        q_hold_0 = eta_c * (p_c * float(reward)) + (1.0 - eta_c) * v1_same - d_total
+        q_hold_0 = (
+            eta_c * (p_c * float(reward)) + (1.0 - eta_c) * v1_same - d_total
+        )
         delta_hold = q_hold_0 - b_imm
         if allow_loop:
             v1_loop, _ = _dp(1, 1)
@@ -169,7 +260,9 @@ def solve_bellman_5action_dp(
     b_pre_burn = b_hold_gross_1step - lam_c * float(l_rot)
     n_hold_star = (b_pre_burn / float(c_burn)) if float(c_burn) > 0.0 else None
     b_pre_rot = b_hold_gross_1step - float(n_blocked) * float(c_burn)
-    lambda_rot_star = (b_pre_rot / float(l_rot)) if float(l_rot) > 0.0 else None
+    lambda_rot_star = (
+        (b_pre_rot / float(l_rot)) if float(l_rot) > 0.0 else None
+    )
 
     return {
         "schema": SCHEMA,
@@ -179,21 +272,43 @@ def solve_bellman_5action_dp(
         "best_3act_value": round(b_imm, 6),
         "evpi": round(ev, 6),
         "delta_hold_vs_3act": round(delta_hold, 6),
-        "delta_loop_vs_3act": round(delta_loop, 6) if delta_loop is not None else None,
+        "delta_loop_vs_3act": round(delta_loop, 6)
+        if delta_loop is not None
+        else None,
         "d_total_per_step": round(d_total, 6),
         "zero_signal_procrastination_blocked": zero_signal_blocked,
-        "n_hold_star_1step": round(n_hold_star, 4) if n_hold_star is not None else None,
-        "lambda_rot_star_1step": round(lambda_rot_star, 5) if lambda_rot_star is not None else None,
+        "n_hold_star_1step": round(n_hold_star, 4)
+        if n_hold_star is not None
+        else None,
+        "lambda_rot_star_1step": round(lambda_rot_star, 5)
+        if lambda_rot_star is not None
+        else None,
     }
 
 
 # =============================================================================
-# 2. Closed-Form PKE Interval Sandwich (Green / Blue / Orange) & Kink-Aware Beam
+# 2. PKE interval bounds and sensitivity at interior breakpoints
 # =============================================================================
 
 
-def _delta_hold_1step(ev: float, eta_v: float, c_ask_0: float, c_ask_1: float, d_total: float) -> float:
-    return (eta_v * ev + (1.0 - eta_v) * max(0.0, ev - c_ask_1) - d_total) - max(0.0, ev - c_ask_0)
+def _delta_hold_1step(
+    ev: float, eta_v: float, c_ask_0: float, c_ask_1: float, d_total: float
+) -> float:
+    """Calculate the benefit of waiting one step over deciding now.
+
+    Args:
+        ev: Expected value of perfect information.
+        eta_v: Chance of receiving information during the wait.
+        c_ask_0: Cost of asking now.
+        c_ask_1: Cost of asking after the wait.
+        d_total: Total delay cost including blocking and staleness.
+
+    Returns:
+        Net gain from waiting relative to the best immediate action.
+    """
+    return (
+        eta_v * ev + (1.0 - eta_v) * max(0.0, ev - c_ask_1) - d_total
+    ) - max(0.0, ev - c_ask_0)
 
 
 def evaluate_pke_hold_gate(
@@ -208,28 +323,56 @@ def evaluate_pke_hold_gate(
     d_total_lo: float,
     d_total_hi: float,
 ) -> dict[str, Any]:
-    """Exact closed-form PKE traffic-light gate over coarse parameter intervals.
+    """Bound the benefit of waiting across the supplied intervals.
 
-    Evaluates exact global extrema over the 4D interval box including piecewise-linear
-    kinks at evpi in {c_ask_0, c_ask_1}:
-      - GREEN  (CERTIFIED_HOLD_UNTIL):     LB > 0
-      - BLUE   (CERTIFIED_ACT_OR_ASK_NOW): UB < 0
-      - ORANGE (AMBIGUITY_ZONE):           LB <= 0 <= UB (foveate_ambiguity required)
+    Check the interval endpoints and interior breakpoints where the value of
+    information equals either asking cost.
+
+    Args:
+        evpi_lo: Minimum value of perfect information.
+        evpi_hi: Maximum value of perfect information.
+        c_ask_0: Cost of asking now.
+        c_ask_1_lo: Minimum future asking cost.
+        c_ask_1_hi: Maximum future asking cost.
+        eta_lo: Minimum probability of acquiring information.
+        eta_hi: Maximum probability of acquiring information.
+        d_total_lo: Minimum total cost of waiting.
+        d_total_hi: Maximum total cost of waiting.
+
+    Returns:
+        Bounds, width and decision. GREEN favors waiting, BLUE favors
+        immediate action and ORANGE includes a tie.
+
+    Raises:
+        ValueError: A lower bound exceeds its upper bound.
     """
-    if evpi_lo > evpi_hi or c_ask_1_lo > c_ask_1_hi or eta_lo > eta_hi or d_total_lo > d_total_hi:
-        raise ValueError("All lower bounds must be <= corresponding upper bounds")
+    if (
+        evpi_lo > evpi_hi
+        or c_ask_1_lo > c_ask_1_hi
+        or eta_lo > eta_hi
+        or d_total_lo > d_total_hi
+    ):
+        raise ValueError(
+            "All lower bounds must be <= corresponding upper bounds"
+        )
 
     cand_lb = [evpi_lo, evpi_hi]
     for kink in (c_ask_0, c_ask_1_hi):
         if evpi_lo < kink < evpi_hi:
             cand_lb.append(kink)
-    lb_hold = min(_delta_hold_1step(ev, eta_lo, c_ask_0, c_ask_1_hi, d_total_hi) for ev in cand_lb)
+    lb_hold = min(
+        _delta_hold_1step(ev, eta_lo, c_ask_0, c_ask_1_hi, d_total_hi)
+        for ev in cand_lb
+    )
 
     cand_ub = [evpi_lo, evpi_hi]
     for kink in (c_ask_0, c_ask_1_lo):
         if evpi_lo < kink < evpi_hi:
             cand_ub.append(kink)
-    ub_hold = max(_delta_hold_1step(ev, eta_hi, c_ask_0, c_ask_1_lo, d_total_lo) for ev in cand_ub)
+    ub_hold = max(
+        _delta_hold_1step(ev, eta_hi, c_ask_0, c_ask_1_lo, d_total_lo)
+        for ev in cand_ub
+    )
 
     if lb_hold > 0.0:
         zone, decision = "GREEN", "CERTIFIED_HOLD_UNTIL"
@@ -257,7 +400,20 @@ def evaluate_pke_loop_gate(
     c_tok_lo: float,
     c_tok_hi: float,
 ) -> dict[str, Any]:
-    """Exact closed-form PKE gate for internal LOOP_STEP (</think> stop token)."""
+    """Bound the net value of taking another reasoning step.
+
+    Args:
+        g_lo: Minimum gross gain.
+        g_hi: Maximum gross gain.
+        c_tok_lo: Minimum step cost.
+        c_tok_hi: Maximum step cost.
+
+    Returns:
+        Net bounds and a decision to loop, stop or resolve ambiguity.
+
+    Raises:
+        ValueError: A lower bound exceeds its upper bound.
+    """
     if g_lo > g_hi or c_tok_lo > c_tok_hi:
         raise ValueError("Loop lower bounds must be <= upper bounds")
     lb = g_lo - c_tok_hi
@@ -287,13 +443,27 @@ def foveate_ambiguity(
     d_total_bounds: tuple[float, float],
     probe_costs: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Kink-aware Foveated Sensitivity Beam for the Orange Ambiguity Zone.
+    """Rank measurements by their potential to resolve a hold decision.
 
-    Evaluates each uncertain parameter across endpoints, midpoint, AND interior
-    piecewise-linear kinks ({c_ask_0, c_ask_1}) so non-monotonic tent kinks
-    (e.g. c_ask_0 < c_ask_1) never receive zero endpoint-only sensitivity.
-    Ranks by leverage_per_cost = 0.5 * (max(V) - min(V)) / probe_cost_i and
-    tracks exact interval shrinkage across [lo, mid, hi] pins.
+    Evaluate endpoints, midpoints and interior breakpoints at asking costs
+    to capture changes in slope. Rank by half the range of values divided by
+    measurement cost. Also measure how fixing each input narrows the
+    decision interval.
+
+    Args:
+        evpi_bounds: Range of values of perfect information.
+        c_ask_0: Current asking cost.
+        c_ask_1_bounds: Range of future asking costs.
+        eta_bounds: Range of information arrival probabilities.
+        d_total_bounds: Range of total waiting costs.
+        probe_costs: Measurement cost per parameter, defaulting to one.
+
+    Returns:
+        Initial decision, ranked parameters, midpoint decisions and a
+        recommended target when the initial decision is ambiguous.
+
+    Raises:
+        ValueError: An interval is reversed or a probe cost is nonpositive.
     """
     base = evaluate_pke_hold_gate(
         evpi_lo=evpi_bounds[0],
@@ -306,7 +476,13 @@ def foveate_ambiguity(
         d_total_lo=d_total_bounds[0],
         d_total_hi=d_total_bounds[1],
     )
-    costs = {"evpi": 1.0, "eta": 1.0, "c_ask_1": 1.0, "d_total": 1.0, **(probe_costs or {})}
+    costs = {
+        "evpi": 1.0,
+        "eta": 1.0,
+        "c_ask_1": 1.0,
+        "d_total": 1.0,
+        **(probe_costs or {}),
+    }
     boxes = {
         "evpi": (float(evpi_bounds[0]), float(evpi_bounds[1])),
         "eta": (float(eta_bounds[0]), float(eta_bounds[1])),
@@ -316,11 +492,35 @@ def foveate_ambiguity(
     mids = {k: 0.5 * (b[0] + b[1]) for k, b in boxes.items()}
 
     def _eval_at(override_key: str, override_val: float) -> float:
+        """Vary one input while holding the others at their midpoints.
+
+        Args:
+            override_key: Parameter to vary.
+            override_val: Trial value for that parameter.
+
+        Returns:
+            Net benefit of waiting one step.
+        """
         vals = dict(mids)
         vals[override_key] = override_val
-        return _delta_hold_1step(vals["evpi"], vals["eta"], c_ask_0, vals["c_ask_1"], vals["d_total"])
+        return _delta_hold_1step(
+            vals["evpi"],
+            vals["eta"],
+            c_ask_0,
+            vals["c_ask_1"],
+            vals["d_total"],
+        )
 
     def _gate_with_pin(pin_key: str, pin_val: float) -> dict[str, Any]:
+        """Recalculate the hold decision with one known input.
+
+        Args:
+            pin_key: Parameter to fix.
+            pin_val: Value to use for both interval endpoints.
+
+        Returns:
+            Gate report for the reduced interval box.
+        """
         pinned = dict(boxes)
         pinned[pin_key] = (pin_val, pin_val)
         return evaluate_pke_hold_gate(
@@ -340,11 +540,18 @@ def foveate_ambiguity(
         half_w = 0.5 * (hi - lo)
         pcost = float(costs.get(name, 1.0))
         if pcost <= 0.0:
-            raise ValueError(f"probe_cost for {name!r} must be strictly positive")
+            raise ValueError(
+                f"probe_cost for {name!r} must be strictly positive"
+            )
 
         probe_pts = [lo, mids[name], hi]
         if name == "evpi":
-            for kink in (c_ask_0, boxes["c_ask_1"][0], mids["c_ask_1"], boxes["c_ask_1"][1]):
+            for kink in (
+                c_ask_0,
+                boxes["c_ask_1"][0],
+                mids["c_ask_1"],
+                boxes["c_ask_1"][1],
+            ):
                 if lo < kink < hi:
                     probe_pts.append(kink)
 
@@ -360,7 +567,11 @@ def foveate_ambiguity(
         gate_lo = _gate_with_pin(name, lo)
         gate_mid = _gate_with_pin(name, mids[name])
         gate_hi = _gate_with_pin(name, hi)
-        min_post_w = min(gate_lo["interval_width"], gate_mid["interval_width"], gate_hi["interval_width"])
+        min_post_w = min(
+            gate_lo["interval_width"],
+            gate_mid["interval_width"],
+            gate_hi["interval_width"],
+        )
         width_reduction = max(0.0, base["interval_width"] - min_post_w)
 
         ranked.append(
@@ -375,7 +586,9 @@ def foveate_ambiguity(
                 "max_interval_width_reduction": round(width_reduction, 6),
                 "post_pin_midpoint_zone": gate_mid["zone"],
                 "collapses_ambiguity_at_midpoint": gate_mid["is_certified"],
-                "any_pin_certifies": any(g["is_certified"] for g in (gate_lo, gate_mid, gate_hi)),
+                "any_pin_certifies": any(
+                    g["is_certified"] for g in (gate_lo, gate_mid, gate_hi)
+                ),
             }
         )
 
@@ -390,10 +603,14 @@ def foveate_ambiguity(
     return {
         "schema": SCHEMA,
         "initial_gate": base,
-        "recommended_mvq_target": top["parameter"] if base["needs_foveation"] else None,
+        "recommended_mvq_target": top["parameter"]
+        if base["needs_foveation"]
+        else None,
         "top_leverage_per_cost": top["leverage_per_cost"],
         "post_pin_midpoint_zone": top["post_pin_midpoint_zone"],
-        "collapses_ambiguity_at_midpoint": top["collapses_ambiguity_at_midpoint"],
+        "collapses_ambiguity_at_midpoint": top[
+            "collapses_ambiguity_at_midpoint"
+        ],
         "ranked_parameters": ranked,
     }
 
@@ -410,21 +627,49 @@ def schedule_attention_batch(
     c_fresh: float = 1.2,
     alpha_convex: float = 0.75,
 ) -> dict[str, Any]:
-    """Exact q/c Top-K* Ask-Now vs HOLD_UNTIL(fresh) scheduler under convex fatigue."""
+    """Choose which questions to ask now under a convex fatigue cost.
+
+    Args:
+        evpis: Value of perfect information for each question.
+        delays: Cost of deferring each question until attention recovers.
+        c_fresh: Cost per question with fresh attention.
+        alpha_convex: Additional cost per pair of questions in the current
+            batch.
+
+    Returns:
+        Optimal batch size, question indices, urgency order and payoffs.
+
+    Raises:
+        ValueError: The value and delay lists are empty or unequal in size.
+    """
     m = len(evpis)
     if m == 0 or len(delays) != m:
         raise ValueError("evpis and delays must be non-empty and equal length")
 
     ev_list = [float(x) for x in evpis]
     dl_list = [float(x) for x in delays]
-    urg_gains = [ev - max(0.0, ev - c_fresh - dl) for ev, dl in zip(ev_list, dl_list)]
+    urg_gains = [
+        ev - max(0.0, ev - c_fresh - dl) for ev, dl in zip(ev_list, dl_list)
+    ]
     order = sorted(range(m), key=lambda i: (-urg_gains[i], i))
 
     def _payoff(ask_set: set[int]) -> float:
+        """Score one proposed batch, including deferral benefits.
+
+        Args:
+            ask_set: Indices of the questions to ask immediately.
+
+        Returns:
+            Total value after asking, fatigue and deferral costs.
+        """
         k = len(ask_set)
         c_tot = k * c_fresh + alpha_convex * (k * (k - 1) / 2.0)
         val_ask = sum(ev_list[i] for i in ask_set) - c_tot
-        val_def = sum(max(0.0, ev_list[i] - c_fresh - dl_list[i]) for i in range(m) if i not in ask_set)
+        val_def = sum(
+            max(0.0, ev_list[i] - c_fresh - dl_list[i])
+            for i in range(m)
+            if i not in ask_set
+        )
         return val_ask + val_def
 
     best_k = 0
@@ -459,7 +704,17 @@ def schedule_attention_batch(
 
 
 def binary_entropy_bits(q: float) -> float:
-    """Exact binary Shannon entropy H2(q) in bits."""
+    """Calculate the Shannon entropy of a binary outcome.
+
+    Args:
+        q: Probability of one outcome.
+
+    Returns:
+        Entropy in bits, including zero at both endpoints.
+
+    Raises:
+        ValueError: The probability lies outside [0, 1].
+    """
     if q < 0.0 or q > 1.0:
         raise ValueError("Probability q must lie in [0, 1]")
     if q == 0.0 or q == 1.0:
@@ -468,7 +723,18 @@ def binary_entropy_bits(q: float) -> float:
 
 
 def action_entropy_bits(action_probs: Sequence[float]) -> float:
-    """Exact Shannon entropy H(A*) in bits over optimal action probabilities."""
+    """Calculate uncertainty about the optimal action.
+
+    Args:
+        action_probs: Probability of each action being optimal.
+
+    Returns:
+        Shannon entropy in bits, ignoring zero-probability actions.
+
+    Raises:
+        ValueError: The distribution is empty, contains negative
+            probabilities or fails to sum to one within 1e-6.
+    """
     probs = [float(p) for p in action_probs]
     if not probs or any(p < 0.0 for p in probs):
         raise ValueError("action_probs must be non-empty and non-negative")
@@ -487,15 +753,29 @@ def mvq_information_bounds(
     l_misread: float = 10.0,
     parity_error_fn: str = "repetition3",
 ) -> dict[str, Any]:
-    """Minimal Viable Question (MVQ) entropy floor + noisy channel & parity band.
+    """Estimate question length and the benefit of error checking.
 
-    - Noiseless floor: H(A*) bits (0 if optimal action is already deterministic).
-    - Noisy binary symmetric channel capacity: C(eps) = 1 - H2(eps),
-      so noisy question floor rises to H(A*) / (1 - H2(eps)).
-    - Bare 1-bit vs parity-checked (yes/no + witness) crossover band:
-      under repetition-3 majority decoding (3*eps^2 - 2*eps^3), error reduction
-      peaks at eps = 0.211325 and vanishes at eps = 0.5, yielding an exact
-      intermediate band eps in (eps_lo*, eps_hi*) where parity beats bare 1-bit.
+    The noiseless floor H(A*) becomes H(A*) / (1 - H2(eps)) with noise. For
+    repetition of three bits, majority error is 3*eps^2 - 2*eps^3. The
+    reduction in error peaks at eps = 0.211325 and vanishes at eps = 0.5.
+
+    Args:
+        action_probs: Distribution over optimal actions.
+        channel_noise_eps: Probability of a bit error on the symmetric
+            channel.
+        c_bare: Cost of asking for one bit.
+        c_parity: Cost of a checked answer.
+        l_misread: Loss from misreading the answer.
+        parity_error_fn: Use witness_quadratic for squared error probability
+            or repetition3 for majority voting.
+
+    Returns:
+        Entropy and noisy length bounds, costs and the error probability
+        range in which checking pays off.
+
+    Raises:
+        ValueError: The distribution is invalid, noise lies outside [0, 0.5)
+            or the misreading loss is nonpositive.
     """
     if not (0.0 <= channel_noise_eps < 0.5):
         raise ValueError("channel_noise_eps must lie in [0.0, 0.5)")
@@ -508,9 +788,17 @@ def mvq_information_bounds(
     noisy_floor = h_action / capacity
 
     def _eps_par(e: float) -> float:
+        """Compute the probability of a wrong checked answer.
+
+        Args:
+            e: Raw bit error probability.
+
+        Returns:
+            Error probability under the selected checking rule.
+        """
         if parity_error_fn == "witness_quadratic":
             return e * e
-        return 3.0 * (e ** 2) - 2.0 * (e ** 3)
+        return 3.0 * (e**2) - 2.0 * (e**3)
 
     cost_bare = c_bare + channel_noise_eps * l_misread
     cost_parity = c_parity + _eps_par(channel_noise_eps) * l_misread
@@ -520,13 +808,25 @@ def mvq_information_bounds(
     delta_cost = c_parity - c_bare
 
     def _adv(e: float) -> float:
+        """Calculate savings from checking an answer.
+
+        Args:
+            e: Raw bit error probability.
+
+        Returns:
+            Expected reduction in misreading loss minus the extra cost.
+        """
         return (e - _eps_par(e)) * l_misread - delta_cost
 
     if delta_cost <= 0.0:
         crossover_lo = 0.0
         crossover_hi = 0.5
     else:
-        peak_e = 0.5 * (1.0 - 1.0 / math.sqrt(3.0)) if parity_error_fn != "witness_quadratic" else 0.499999
+        peak_e = (
+            0.5 * (1.0 - 1.0 / math.sqrt(3.0))
+            if parity_error_fn != "witness_quadratic"
+            else 0.499999
+        )
         if _adv(peak_e) >= 0.0:
             lo, hi = 0.0, peak_e
             for _ in range(60):
@@ -557,15 +857,21 @@ def mvq_information_bounds(
         "noisy_question_floor_bits": round(noisy_floor, 6),
         "bare_1bit_expected_cost": round(cost_bare, 6),
         "parity_checked_expected_cost": round(cost_parity, 6),
-        "recommended_protocol": "PARITY_CHECKED_WITNESS" if cost_parity < cost_bare else "BARE_1BIT_MVQ",
+        "recommended_protocol": "PARITY_CHECKED_WITNESS"
+        if cost_parity < cost_bare
+        else "BARE_1BIT_MVQ",
         "parity_crossover_eps_star": crossover_lo,
-        "parity_crossover_band": [crossover_lo, crossover_hi] if crossover_lo is not None else None,
-        "open_world_kolmogorov_boundary": "uncomputable_global_minimum_bounds_only",
+        "parity_crossover_band": [crossover_lo, crossover_hi]
+        if crossover_lo is not None
+        else None,
+        "open_world_kolmogorov_boundary": (
+            "uncomputable_global_minimum_bounds_only"
+        ),
     }
 
 
 # =============================================================================
-# 5. Accuracy Costing (dC/da = L_err, Asymptote vs Amortization N*) & Quant Knee
+# 5. Accuracy costs, amortization and the quantization knee
 # =============================================================================
 
 
@@ -580,8 +886,34 @@ def accuracy_costing_curve(
     c_internal_reverify: float = 6.45,
     n_reuses: int = 10,
 ) -> dict[str, Any]:
-    """Exact optimal verifiable accuracy dC/da = L_err & external amortization N*."""
-    if l_err <= 0.0 or c0_internal <= 0.0 or not (0.0 < a_asymptote <= 1.0) or gamma <= 0.0:
+    """Balance marginal accuracy cost against the loss from an error.
+
+    Solve dC/da = L_err for the interior optimum and clamp accuracy at zero.
+
+    Args:
+        l_err: Loss per error.
+        c0_internal: Scale of the internal cost curve.
+        a_asymptote: Upper limit of attainable internal accuracy.
+        gamma: Exponent on the inverse gap to the accuracy limit.
+        c_audit_external: One-time audit cost for an external source.
+        c_tap_external: Cost of each external lookup.
+        c_internal_reverify: Cost of repeating internal verification.
+        n_reuses: Number of uses over which to spread the audit cost.
+
+    Returns:
+        Optimal internal accuracy, marginal cost, external cost per use and
+        break-even reuse count.
+
+    Raises:
+        ValueError: Loss, scale or exponent is nonpositive, the accuracy
+            limit is outside (0, 1] or the reuse count is below one.
+    """
+    if (
+        l_err <= 0.0
+        or c0_internal <= 0.0
+        or not (0.0 < a_asymptote <= 1.0)
+        or gamma <= 0.0
+    ):
         raise ValueError("Invalid positive cost/asymptote parameters")
     if n_reuses < 1:
         raise ValueError("n_reuses must be >= 1")
@@ -589,7 +921,9 @@ def accuracy_costing_curve(
     gap = (c0_internal * gamma / l_err) ** (1.0 / (gamma + 1.0))
     a_star = max(0.0, a_asymptote - gap)
     cost_at_a_star = c0_internal / ((a_asymptote - a_star) ** gamma)
-    mc_at_a_star = c0_internal * gamma / ((a_asymptote - a_star) ** (gamma + 1.0))
+    mc_at_a_star = (
+        c0_internal * gamma / ((a_asymptote - a_star) ** (gamma + 1.0))
+    )
 
     denom = c_internal_reverify - c_tap_external
     n_star = (c_audit_external / denom) if denom > 0.0 else None
@@ -604,17 +938,36 @@ def accuracy_costing_curve(
         "marginal_cost_dC_da_at_a_star": round(mc_at_a_star, 6),
         "hits_vertical_asymptote_below_100pct": a_asymptote < 1.0,
         "external_amortized_cost_per_use": round(ext_amortized, 6),
-        "amortization_threshold_n_star": round(n_star, 4) if n_star is not None else None,
-        "external_verification_wins_at_n": (n_star is not None) and (n_reuses > n_star),
+        "amortization_threshold_n_star": round(n_star, 4)
+        if n_star is not None
+        else None,
+        "external_verification_wins_at_n": (n_star is not None)
+        and (n_reuses > n_star),
     }
 
 
 def detect_quantization_pareto_knee(
     operating_points: Sequence[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Detect quantization false-savings Pareto knee b*(tau) in Joules / Net-Correct."""
+    """Find the precision with least energy per net correct answer.
+
+    Args:
+        operating_points: Records with name, bits, watts, tok_per_s,
+            tokens_per_task and net_accuracy.
+
+    Returns:
+        Best finite point, lower precisions with worse efficiency and the
+        evaluated points. The knee is None if all points collapse.
+
+    Raises:
+        KeyError: A required measurement field is missing.
+        ValueError: There are fewer than two points, power is negative, or
+            throughput or task length is nonpositive.
+    """
     if len(operating_points) < 2:
-        raise ValueError("Need at least 2 operating points to detect a quantization knee")
+        raise ValueError(
+            "Need at least 2 operating points to detect a quantization knee"
+        )
 
     evaluated: list[dict[str, Any]] = []
     for pt in operating_points:
@@ -623,7 +976,9 @@ def detect_quantization_pareto_knee(
         n_tok = float(pt["tokens_per_task"])
         net_acc = float(pt["net_accuracy"])
         if tps <= 0.0 or watts < 0.0 or n_tok <= 0.0:
-            raise ValueError("watts >= 0, tok_per_s > 0, tokens_per_task > 0 required")
+            raise ValueError(
+                "watts >= 0, tok_per_s > 0, tokens_per_task > 0 required"
+            )
         j_per_tok = watts / tps
         j_per_task = j_per_tok * n_tok
         j_per_net = (j_per_task / net_acc) if net_acc > 0.0 else math.inf
@@ -634,7 +989,9 @@ def detect_quantization_pareto_knee(
                 "joules_per_token": round(j_per_tok, 6),
                 "joules_per_task": round(j_per_task, 6),
                 "net_accuracy": round(net_acc, 6),
-                "joules_per_net_correct": round(j_per_net, 6) if math.isfinite(j_per_net) else None,
+                "joules_per_net_correct": round(j_per_net, 6)
+                if math.isfinite(j_per_net)
+                else None,
                 "collapsed": not math.isfinite(j_per_net),
             }
         )
@@ -656,7 +1013,8 @@ def detect_quantization_pareto_knee(
     reversals = [
         r["name"]
         for r in ordered
-        if r["bits"] < best["bits"] and (r["collapsed"] or float(r["joules_per_net_correct"]) > best_j)
+        if r["bits"] < best["bits"]
+        and (r["collapsed"] or float(r["joules_per_net_correct"]) > best_j)
     ]
     return {
         "schema": SCHEMA,

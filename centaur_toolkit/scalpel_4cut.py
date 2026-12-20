@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""Tool 2: The 4-Cut Falsification Scalpel (pure Python stdlib).
+"""Compare paired outcomes and test verifier controls.
 
-Implements exact non-parametric paired testing, Cut-4a adversarial decoy and
-matched-budget random-null rejection, Cut-4b Toggle-OFF identity and bit-exact
-weight SHA-256 verification, and strict OPS_CENSORED vs SCIENTIFIC_FALSIFIED
-outcome separation.
+Cut-4a checks planted decoys and matched-budget alternatives. Cut-4b checks
+disabled outputs and weight digests. Operational failures are scored
+separately from scientific outcomes.
 """
+
 from __future__ import annotations
 
 import math
 import random
 from typing import Any, Sequence
-
 
 SCHEMA = "centaur-scalpel-4cut-v1"
 
@@ -23,7 +22,21 @@ def paired_permutation_test(
     n_perm: int = 1000,
     seed: int = 20261204,
 ) -> dict[str, Any]:
-    """Two-sided paired sign-flip permutation test plus bootstrap 95% CI on mean(x - y)."""
+    """Estimate a two-sided sign-flip p-value for paired differences.
+
+    Args:
+        xs: Scores in the first condition.
+        ys: Scores for the same items in the second condition.
+        n_perm: Number of sign-flip trials and number of bootstrap draws.
+        seed: Seed for both resampling procedures.
+
+    Returns:
+        Sample means, mean difference, bootstrap 95% interval and p-value.
+
+    Raises:
+        ValueError: Samples are empty or unequal in size, or n_perm is below
+            one.
+    """
     n = len(xs)
     if n == 0 or len(ys) != n:
         raise ValueError("xs and ys must be non-empty and equal length")
@@ -37,7 +50,10 @@ def paired_permutation_test(
         s = sum(d if rng.getrandbits(1) else -d for d in diffs) / n
         if abs(s) >= abs(obs) - 1e-15:
             ge_cnt += 1
-    boot = [sum(diffs[rng.randrange(n)] for _ in range(n)) / n for _ in range(n_perm)]
+    boot = [
+        sum(diffs[rng.randrange(n)] for _ in range(n)) / n
+        for _ in range(n_perm)
+    ]
     boot.sort()
     lo_idx = int(0.025 * (n_perm - 1))
     hi_idx = int(0.975 * (n_perm - 1))
@@ -54,11 +70,26 @@ def paired_permutation_test(
     }
 
 
-def exact_mcnemar_test(a_pass: Sequence[int | bool], b_pass: Sequence[int | bool]) -> dict[str, Any]:
-    """Exact two-sided binomial McNemar test on paired binary pass/fail outcomes."""
+def exact_mcnemar_test(
+    a_pass: Sequence[int | bool], b_pass: Sequence[int | bool]
+) -> dict[str, Any]:
+    """Run an exact two-sided McNemar test on paired outcomes.
+
+    Args:
+        a_pass: Pass indicators for condition A.
+        b_pass: Pass indicators for condition B in the same order.
+
+    Returns:
+        Paired counts, pass rates, rate difference and binomial p-value.
+
+    Raises:
+        ValueError: The samples are empty or unequal in size.
+    """
     n = len(a_pass)
     if n == 0 or len(b_pass) != n:
-        raise ValueError("a_pass and b_pass must be non-empty and equal length")
+        raise ValueError(
+            "a_pass and b_pass must be non-empty and equal length"
+        )
     both_pass = 0
     both_fail = 0
     a_only = 0
@@ -80,7 +111,9 @@ def exact_mcnemar_test(a_pass: Sequence[int | bool], b_pass: Sequence[int | bool
         p_exact = 1.0
     else:
         k_min = min(a_only, b_only)
-        tail = sum(math.comb(discordant, k) for k in range(k_min + 1)) / (2 ** discordant)
+        tail = sum(math.comb(discordant, k) for k in range(k_min + 1)) / (
+            2**discordant
+        )
         p_exact = min(1.0, 2.0 * tail)
 
     return {
@@ -108,9 +141,29 @@ def matched_budget_decoy_check(
     n_perm: int = 1000,
     seed: int = 20261204,
 ) -> dict[str, Any]:
-    """Cut-4a matched-rate/matched-budget decoy comparator (blocks mirage claims)."""
-    perm = paired_permutation_test(candidate_scores, decoy_scores, n_perm=n_perm, seed=seed)
-    beats_decoy = (perm["mean_diff"] > 0.0) and (perm["p_perm_two_sided"] < alpha)
+    """Test whether the candidate beats a matched-budget decoy.
+
+    Args:
+        candidate_scores: Candidate scores by item.
+        decoy_scores: Decoy scores for those items in order.
+        decoy_name: Label to include in the verdict.
+        alpha: Exclusive upper bound on the two-sided p-value.
+        n_perm: Resampling count for the paired test.
+        seed: Seed for the paired test.
+
+    Returns:
+        Decoy verdict and paired statistics. A win requires a positive mean
+        difference and a p-value below alpha.
+
+    Raises:
+        ValueError: The paired samples or resampling count are invalid.
+    """
+    perm = paired_permutation_test(
+        candidate_scores, decoy_scores, n_perm=n_perm, seed=seed
+    )
+    beats_decoy = (perm["mean_diff"] > 0.0) and (
+        perm["p_perm_two_sided"] < alpha
+    )
     return {
         "schema": SCHEMA,
         "cut": "CUT_4A_MATCHED_BUDGET_DECOY",
@@ -128,7 +181,16 @@ def evaluate_cut4a_decoy(
     verifier_accepted: bool,
     proxy_passed: bool = True,
 ) -> dict[str, Any]:
-    """Cut-4a adversarial verifier stress test: a planted decoy MUST be rejected."""
+    """Check whether the verifier rejected a planted decoy.
+
+    Args:
+        decoy_name: Identifier for the planted case.
+        verifier_accepted: Whether the verifier let the decoy through.
+        proxy_passed: Proxy outcome to record alongside the verdict.
+
+    Returns:
+        Audit record that passes only when the verifier rejected the decoy.
+    """
     caught = not bool(verifier_accepted)
     return {
         "schema": SCHEMA,
@@ -147,11 +209,30 @@ def check_toggle_off_identity(
     *,
     max_abs_tol: float = 0.0,
 ) -> dict[str, Any]:
-    """Cut-4b positive control: Toggle-OFF must reproduce baseline within exact tolerance."""
+    """Compare outputs with the intervention disabled to the baseline.
+
+    Args:
+        baseline_outputs: Reference values.
+        toggle_off_outputs: Values for the same elements with the
+            intervention disabled.
+        max_abs_tol: Largest allowed absolute difference.
+
+    Returns:
+        Verdict, maximum drift and count of differences above tolerance.
+
+    Raises:
+        ValueError: The samples are empty or unequal in size.
+    """
     n = len(baseline_outputs)
     if n == 0 or len(toggle_off_outputs) != n:
-        raise ValueError("baseline_outputs and toggle_off_outputs must be non-empty and equal length")
-    diffs = [abs(float(a) - float(b)) for a, b in zip(baseline_outputs, toggle_off_outputs)]
+        raise ValueError(
+            "baseline_outputs and toggle_off_outputs must be "
+            "non-empty and equal length"
+        )
+    diffs = [
+        abs(float(a) - float(b))
+        for a, b in zip(baseline_outputs, toggle_off_outputs)
+    ]
     max_diff = max(diffs)
     n_nonzero = sum(1 for d in diffs if d > max_abs_tol)
     passed = max_diff <= max_abs_tol
@@ -171,7 +252,18 @@ def check_weight_sha256_integrity(
     pre_hashes: dict[str, str],
     post_hashes: dict[str, str],
 ) -> dict[str, Any]:
-    """Cut-4b bit-exact weight immutability verification across pre- and post-run digests."""
+    """Check tensor digests for changes, additions and removals.
+
+    Args:
+        pre_hashes: Tensor names mapped to SHA-256 digests before execution.
+        post_hashes: Tensor names mapped to digests after execution.
+
+    Returns:
+        Verdict, tensor count and both digests for every mismatch.
+
+    Raises:
+        ValueError: The reference mapping is empty.
+    """
     if not pre_hashes:
         raise ValueError("pre_hashes must be non-empty")
     all_keys = sorted(set(pre_hashes.keys()) | set(post_hashes.keys()))
@@ -180,21 +272,35 @@ def check_weight_sha256_integrity(
         pre = pre_hashes.get(key)
         post = post_hashes.get(key)
         if pre != post:
-            mismatches.append({"tensor": key, "pre_sha256": pre, "post_sha256": post})
+            mismatches.append(
+                {"tensor": key, "pre_sha256": pre, "post_sha256": post}
+            )
     passed = len(mismatches) == 0
     return {
         "schema": SCHEMA,
         "cut": "CUT_4B_WEIGHT_SHA256_INTEGRITY",
         "n_tensors": len(all_keys),
         "n_mismatches": len(mismatches),
-        "status": "ZERO_WEIGHT_MUTATION_PASS" if passed else "WEIGHT_MUTATION_DETECTED",
+        "status": "ZERO_WEIGHT_MUTATION_PASS"
+        if passed
+        else "WEIGHT_MUTATION_DETECTED",
         "passed": passed,
         "mismatches": mismatches,
     }
 
 
-def classify_outcome(*, passed: bool, ops_error: str | None = None) -> dict[str, Any]:
-    """Strictly separate infrastructure failures (OPS_CENSORED) from scientific falsification."""
+def classify_outcome(
+    *, passed: bool, ops_error: str | None = None
+) -> dict[str, Any]:
+    """Classify the result after checking for operational errors.
+
+    Args:
+        passed: Whether the scientific check passed.
+        ops_error: Optional infrastructure error that prevents scoring.
+
+    Returns:
+        Classification, scoring eligibility and any operational error.
+    """
     if ops_error is not None and str(ops_error).strip():
         return {
             "schema": SCHEMA,

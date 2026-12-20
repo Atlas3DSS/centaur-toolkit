@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Tool 1: Pre-Registration & Execution Seal (pure Python stdlib).
+"""Seal experimental protocols and code before execution.
 
-Seals a protocol document and pre-execution source files with SHA-256 digests
-and a UTC lock timestamp BEFORE any experiment runs, then verifies post-run
-that neither thresholds nor code were silently mutated and that result files
-were produced strictly after the seal timestamp.
+The seal records paths, sizes, SHA-256 digests and a UTC lock time.
+Verification checks the manifest, the files and the timing of any supplied
+results.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -14,17 +14,30 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
-
 SCHEMA = "centaur-seal-v1"
 
 
 def utc_now_iso() -> str:
-    """Return current UTC time in canonical ISO-8601 Z format."""
+    """Read the current UTC time.
+
+    Returns:
+        ISO 8601 timestamp with whole seconds and a trailing Z.
+    """
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def parse_utc_iso(ts: str) -> datetime:
-    """Parse an ISO-8601 UTC timestamp ending in Z or an explicit offset."""
+    """Normalize an ISO 8601 timestamp to UTC.
+
+    Args:
+        ts: Timestamp with Z, an offset or an implicit UTC time zone.
+
+    Returns:
+        Time zone aware datetime in UTC.
+
+    Raises:
+        ValueError: The timestamp cannot be parsed.
+    """
     norm = ts[:-1] + "+00:00" if ts.endswith("Z") else ts
     dt = datetime.fromisoformat(norm)
     if dt.tzinfo is None:
@@ -33,12 +46,29 @@ def parse_utc_iso(ts: str) -> datetime:
 
 
 def sha256_bytes(data: bytes) -> str:
-    """Return lowercase hexadecimal SHA-256 digest of bytes."""
+    """Hash an in-memory byte sequence.
+
+    Args:
+        data: Bytes to hash.
+
+    Returns:
+        Lowercase hexadecimal SHA-256 digest.
+    """
     return hashlib.sha256(data).hexdigest()
 
 
 def sha256_file(path: Path) -> str:
-    """Stream-hash a file with SHA-256 without loading huge files into RAM."""
+    """Hash a file in chunks to limit memory use.
+
+    Args:
+        path: File to read in binary mode.
+
+    Returns:
+        Lowercase hexadecimal SHA-256 digest.
+
+    Raises:
+        OSError: The file cannot be read.
+    """
     h = hashlib.sha256()
     with path.open("rb") as fh:
         while True:
@@ -50,11 +80,36 @@ def sha256_file(path: Path) -> str:
 
 
 def canonical_json_bytes(obj: Any) -> bytes:
-    """Serialize a JSON object deterministically (sorted keys, compact, no NaN)."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    """Encode a value as compact JSON with sorted keys.
+
+    Args:
+        obj: Value to serialize for a reproducible digest.
+
+    Returns:
+        UTF-8 bytes of the serialized value.
+
+    Raises:
+        TypeError: An object cannot be encoded as JSON.
+        ValueError: The input contains a cycle or non-finite number.
+    """
+    return json.dumps(
+        obj, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
 
 
 def _rel_posix(root_dir: Path, target: Path) -> str:
+    """Resolve a file path relative to the seal root.
+
+    Args:
+        root_dir: Base directory for recorded paths.
+        target: Path to resolve, including symbolic links.
+
+    Returns:
+        Relative path with forward slashes.
+
+    Raises:
+        ValueError: The resolved target is outside the root.
+    """
     return target.resolve().relative_to(root_dir.resolve()).as_posix()
 
 
@@ -68,7 +123,28 @@ def seal_protocol_and_code(
     code_sha_path: Path | None = None,
     utc_timestamp: str | None = None,
 ) -> dict[str, Any]:
-    """Create cryptographic pre-execution lock files strictly before execution."""
+    """Record protocol and code digests in a timestamped manifest.
+
+    Args:
+        root_dir: Base directory for the recorded paths.
+        protocol_file: Protocol document to lock.
+        code_files: Source files to lock, deduplicated by resolved relative
+            path.
+        seal_json_path: Destination for the JSON manifest.
+        protocol_sha_path: Optional checksum file for the protocol.
+        code_sha_path: Optional checksum file for the code.
+        utc_timestamp: Lock time in ISO 8601 format, defaulting to the
+            current UTC time.
+
+    Returns:
+        Written manifest including its own payload digest.
+
+    Raises:
+        FileNotFoundError: A protocol or source file is missing.
+        ValueError: A path lies outside the root or the timestamp is
+            invalid.
+        OSError: An input cannot be read or an output cannot be written.
+    """
     root = root_dir.resolve()
     proto = protocol_file.resolve()
     if not proto.is_file():
@@ -115,13 +191,19 @@ def seal_protocol_and_code(
     }
 
     seal_json_path.parent.mkdir(parents=True, exist_ok=True)
-    seal_json_path.write_text(json.dumps(seal_doc, indent=2) + "\n", encoding="utf-8")
+    seal_json_path.write_text(
+        json.dumps(seal_doc, indent=2) + "\n", encoding="utf-8"
+    )
 
     if protocol_sha_path is not None:
-        protocol_sha_path.write_text(f"{proto_hash}  {proto_rel}\n", encoding="utf-8")
+        protocol_sha_path.write_text(
+            f"{proto_hash}  {proto_rel}\n", encoding="utf-8"
+        )
     if code_sha_path is not None:
         lines = [f"{row['sha256']}  {row['path']}" for row in locked_code]
-        code_sha_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        code_sha_path.write_text(
+            "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8"
+        )
 
     return seal_doc
 
@@ -134,7 +216,25 @@ def verify_seal(
     result_timestamps_utc: dict[str, str] | None = None,
     clock_skew_tolerance_s: float = 0.0,
 ) -> dict[str, Any]:
-    """Verify untouched pre-execution files and monotonic lock -> result chronology."""
+    """Check sealed files and the chronology of reported results.
+
+    Args:
+        root_dir: Base directory for paths stored in the manifest.
+        seal_json_path: JSON seal to verify.
+        result_files: Optional files whose modification times are checked.
+        result_timestamps_utc: Additional result labels mapped to ISO 8601
+            timestamps.
+        clock_skew_tolerance_s: Seconds a result may precede the lock time.
+
+    Returns:
+        Manifest verdict, per-file checks, timing checks and failure
+        reasons.
+
+    Raises:
+        OSError: The seal or a present file cannot be read.
+        ValueError: The JSON or a timestamp cannot be parsed.
+        KeyError: The seal lacks a required field.
+    """
     root = root_dir.resolve()
     raw = json.loads(seal_json_path.read_text(encoding="utf-8"))
 
@@ -153,7 +253,9 @@ def verify_seal(
         fpath = root / entry["path"]
         if not fpath.is_file():
             reasons.append(f"MISSING_LOCKED_FILE:{entry['path']}")
-            checked_files.append({"path": entry["path"], "ok": False, "reason": "MISSING"})
+            checked_files.append(
+                {"path": entry["path"], "ok": False, "reason": "MISSING"}
+            )
             continue
         actual = sha256_file(fpath)
         ok = actual == entry["sha256"]
@@ -173,7 +275,9 @@ def verify_seal(
         rp = rf.resolve()
         if not rp.is_file():
             reasons.append(f"MISSING_RESULT_FILE:{rp.name}")
-            chronology_checks.append({"path": rp.name, "ok": False, "reason": "MISSING"})
+            chronology_checks.append(
+                {"path": rp.name, "ok": False, "reason": "MISSING"}
+            )
             continue
         mtime_dt = datetime.fromtimestamp(rp.stat().st_mtime, tz=timezone.utc)
         delta_s = (mtime_dt - lock_dt).total_seconds()
@@ -223,7 +327,20 @@ def build_sha256sums(
     output_file: Path,
     exclude_names: Sequence[str] = ("SHA256SUMS.txt",),
 ) -> list[dict[str, str]]:
-    """Generate a sorted standard sha256sum manifest for all files under root_dir."""
+    """Write a sorted checksum manifest for a directory tree.
+
+    Args:
+        root_dir: Directory to walk recursively.
+        output_file: Destination for the checksum lines.
+        exclude_names: Basenames or relative paths to omit from the
+            manifest.
+
+    Returns:
+        Relative paths and SHA-256 digests in manifest order.
+
+    Raises:
+        OSError: A file cannot be read or the manifest cannot be written.
+    """
     root = root_dir.resolve()
     excluded = set(exclude_names)
     rows: list[dict[str, str]] = []
@@ -235,12 +352,26 @@ def build_sha256sums(
             continue
         rows.append({"path": rel, "sha256": sha256_file(p)})
     lines = [f"{r['sha256']}  {r['path']}" for r in rows]
-    output_file.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    output_file.write_text(
+        "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8"
+    )
     return rows
 
 
 def verify_sha256sums(root_dir: Path, sums_file: Path) -> dict[str, Any]:
-    """Verify every line of a standard sha256sum file."""
+    """Check the files listed in a SHA-256 manifest.
+
+    Args:
+        root_dir: Base directory for listed files.
+        sums_file: Manifest of digests and paths to read.
+
+    Returns:
+        Number checked, parsing and file failures, and a pass flag that
+        requires at least one successful check.
+
+    Raises:
+        OSError: The manifest or a present file cannot be read.
+    """
     root = root_dir.resolve()
     failures: list[str] = []
     checked = 0

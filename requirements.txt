@@ -1,0 +1,2 @@
+# Python >=3.10. The toolkit and unit tests use only the standard library.
+# The build backend and its requirements are declared in pyproject.toml.

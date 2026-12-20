@@ -39,3 +39,13 @@ centaur-kit = "centaur_toolkit.cli:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["centaur_toolkit*"]
+
+[tool.ruff]
+line-length = 79
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "pep257"

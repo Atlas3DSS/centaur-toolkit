@@ -1,4 +1,5 @@
-"""Centaur Toolkit v0.2 — Standalone Pure-Python Falsification, Verification & Costing Suite."""
+"""Provide tools for testing experiments and costing decisions."""
+
 from __future__ import annotations
 
 from centaur_toolkit import (

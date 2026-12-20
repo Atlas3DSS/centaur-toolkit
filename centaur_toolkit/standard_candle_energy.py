@@ -1,28 +1,24 @@
 #!/usr/bin/env python3
-"""Tool 7: Standard-Candle Energy (Joules / Verified Net-Correct) & TW4 Safe-KLD Checker.
+"""Measure energy per net correct answer and assess greedy token parity.
 
-Pure Python stdlib instrumentation for:
-  1. Trapezoidal wall-to-wall power integration over (timestamp_s, watts) traces.
-  2. Standard-Candle `Joules / Verified Net-Correct` over +1/-1/0 net-scored tasks,
-     explicit Thinking-Token Double Tax (token inflation x draft-acceptance drop,
-     handling zero draft acceptance cleanly), and Landauer / HBM physical energy
-     context with an explicit non-cosmic-law guard.
-  3. Cross-family TW4 Safe-KLD ceiling (`<= 0.000685 nats` for >=90% 24-token greedy
-     parity) and zero-parameter absorbing Markov cascade predictor retaining full
-     6-decimal audited upstream fit constants.
+Power traces cover the full workload. The energy calculation uses +1/-1/0
+scoring and can account for token inflation and changes in draft acceptance.
+The KLD thresholds come from 24-token greedy decoding runs.
 """
+
 from __future__ import annotations
 
 import math
 from typing import Any, Sequence
-
 
 SCHEMA = "centaur-standard-candle-v2"
 
 # Physical reference constants (room temperature T = 300 K)
 BOLTZMANN_K_J_PER_K = 1.380649e-23
 LANDAUER_300K_J_PER_BIT = BOLTZMANN_K_J_PER_K * 300.0 * math.log(2.0)
-HBM_ENERGY_J_PER_BIT_REF = 5.0e-12  # ~5 pJ/bit nominal off-chip DRAM/HBM movement
+HBM_ENERGY_J_PER_BIT_REF = (
+    5.0e-12  # ~5 pJ/bit nominal off-chip DRAM/HBM movement
+)
 
 # Audited cross-family TW4 KLD collapse constants (full 6-decimal upstream fit)
 SAFE_KLD_CEILING_90_NATS = 0.000685
@@ -34,10 +30,25 @@ STRETCH_SCALE = 0.047478
 STRETCH_BETA = 0.345952
 
 
-def integrate_energy_joules(samples: Sequence[tuple[float, float]]) -> dict[str, Any]:
-    """Trapezoidal integration of wall-to-wall power trace [(timestamp_s, watts), ...]."""
+def integrate_energy_joules(
+    samples: Sequence[tuple[float, float]],
+) -> dict[str, Any]:
+    """Integrate a power trace with the trapezoidal rule.
+
+    Args:
+        samples: Ordered pairs of time in seconds and power in watts.
+
+    Returns:
+        Sample count, elapsed seconds, joules, mean watts and peak watts.
+
+    Raises:
+        ValueError: Fewer than two samples, a decreasing time or negative
+            power.
+    """
     if len(samples) < 2:
-        raise ValueError("Power trace requires at least 2 (timestamp_s, watts) samples")
+        raise ValueError(
+            "Power trace requires at least 2 (timestamp_s, watts) samples"
+        )
     pts = [(float(t), float(w)) for t, w in samples]
     total_j = 0.0
     peak_w = pts[0][1]
@@ -46,7 +57,9 @@ def integrate_energy_joules(samples: Sequence[tuple[float, float]]) -> dict[str,
         t1, w1 = pts[i]
         dt = t1 - t0
         if dt < 0.0:
-            raise ValueError("Power trace timestamps must be monotonically non-decreasing")
+            raise ValueError(
+                "Power trace timestamps must be monotonically non-decreasing"
+            )
         if w0 < 0.0 or w1 < 0.0:
             raise ValueError("Power readings in watts must be non-negative")
         total_j += 0.5 * (w0 + w1) * dt
@@ -74,17 +87,43 @@ def compute_standard_candle(
     baseline_mtp_accept: float | None = None,
     actual_mtp_accept: float | None = None,
 ) -> dict[str, Any]:
-    """Compute wall-to-wall Joules / Verified Net-Correct under strict +1/-1/0 scoring."""
+    """Calculate energy per token and per net correct answer.
+
+    Args:
+        total_joules: Energy over the whole run in joules.
+        total_tokens: Number of tokens processed.
+        n_correct: Correct answers worth one point each.
+        n_wrong: Incorrect answers costing one point each.
+        n_abstained: Abstentions worth zero points.
+        baseline_tokens: Reference token count for the optional cost
+            multiplier.
+        baseline_mtp_accept: Reference draft acceptance rate.
+        actual_mtp_accept: Observed draft acceptance rate, including zero.
+
+    Returns:
+        Net score, energy ratios, optional cost multiplier and physical
+        references. Energy per net correct answer is None for nonpositive
+        net counts.
+
+    Raises:
+        ValueError: Item or token totals are nonpositive or energy is
+            negative.
+    """
     n_total = int(n_correct) + int(n_wrong) + int(n_abstained)
     if n_total <= 0 or total_tokens <= 0 or total_joules < 0.0:
-        raise ValueError("Requires n_total > 0, total_tokens > 0, and total_joules >= 0")
+        raise ValueError(
+            "Requires n_total > 0, total_tokens > 0, and total_joules >= 0"
+        )
 
     net_correct = int(n_correct) - int(n_wrong)
     net_score = net_correct / n_total
     j_per_tok = float(total_joules) / float(total_tokens)
-    j_per_net = (float(total_joules) / float(net_correct)) if net_correct > 0 else None
+    j_per_net = (
+        (float(total_joules) / float(net_correct)) if net_correct > 0 else None
+    )
 
-    # Optional Thinking-Token Double Tax (token inflation * draft acceptance slowdown; supports 0% acceptance)
+    # Include both token inflation and the slowdown from draft rejection.
+    # Adding one to each rate keeps zero acceptance well defined.
     double_tax_multiplier: float | None = None
     if baseline_tokens is not None and baseline_tokens > 0:
         tok_ratio = float(total_tokens) / float(baseline_tokens)
@@ -94,7 +133,9 @@ def compute_standard_candle(
             and float(baseline_mtp_accept) >= 0.0
             and float(actual_mtp_accept) >= 0.0
         ):
-            mtp_ratio = (1.0 + float(baseline_mtp_accept)) / (1.0 + float(actual_mtp_accept))
+            mtp_ratio = (1.0 + float(baseline_mtp_accept)) / (
+                1.0 + float(actual_mtp_accept)
+            )
         else:
             mtp_ratio = 1.0
         double_tax_multiplier = round(tok_ratio * mtp_ratio, 4)
@@ -105,7 +146,9 @@ def compute_standard_candle(
     return {
         "schema": SCHEMA,
         "calibrated_reference_artifact_not_cosmic_law": True,
-        "valid_scope": "blind_or_procedural_net_scored_wall_to_wall_power_integrated_only",
+        "valid_scope": (
+            "blind_or_procedural_net_scored_wall_to_wall_power_integrated_only"
+        ),
         "n_total": n_total,
         "n_correct": int(n_correct),
         "n_wrong": int(n_wrong),
@@ -115,24 +158,47 @@ def compute_standard_candle(
         "total_joules": round(float(total_joules), 6),
         "total_tokens": int(total_tokens),
         "joules_per_token": round(j_per_tok, 6),
-        "joules_per_net_correct": round(j_per_net, 6) if j_per_net is not None else None,
-        "status": "VALID_CANDLE" if j_per_net is not None else "NET_COLLAPSE_INFINITE_COST",
+        "joules_per_net_correct": round(j_per_net, 6)
+        if j_per_net is not None
+        else None,
+        "status": "VALID_CANDLE"
+        if j_per_net is not None
+        else "NET_COLLAPSE_INFINITE_COST",
         "thinking_double_tax_multiplier": double_tax_multiplier,
         "physical_context": {
             "landauer_300k_j_per_bit": LANDAUER_300K_J_PER_BIT,
-            "joules_per_token_over_landauer_bit": float(f"{landauer_ratio_per_tok:.4e}"),
-            "hbm_equiv_gb_moved_per_token": round(hbm_equiv_bits_per_tok / (8.0 * 1e9), 6),
+            "joules_per_token_over_landauer_bit": float(
+                f"{landauer_ratio_per_tok:.4e}"
+            ),
+            "hbm_equiv_gb_moved_per_token": round(
+                hbm_equiv_bits_per_tok / (8.0 * 1e9), 6
+            ),
         },
     }
 
 
-def absorbing_markov_cascade(p_err: float, horizon: int = 24) -> dict[str, float]:
-    """Zero-free-parameter absorbing-state first-passage greedy survival law."""
+def absorbing_markov_cascade(
+    p_err: float, horizon: int = 24
+) -> dict[str, float]:
+    """Estimate token matches when the first error ends agreement.
+
+    Args:
+        p_err: Single-step error probability.
+        horizon: Number of generated tokens.
+
+    Returns:
+        Mean survival across positions, full-sequence survival and the
+        single-step match rate.
+
+    Raises:
+        ValueError: The probability is outside [0, 1] or the horizon is
+            below one.
+    """
     if not (0.0 <= p_err <= 1.0) or horizon < 1:
         raise ValueError("p_err must lie in [0, 1] and horizon >= 1")
     keep = 1.0 - float(p_err)
-    m_absorb = sum(keep ** t for t in range(1, horizon + 1)) / float(horizon)
-    s_iid = keep ** horizon
+    m_absorb = sum(keep**t for t in range(1, horizon + 1)) / float(horizon)
+    s_iid = keep**horizon
     return {
         "horizon": horizon,
         "p_err": round(float(p_err), 6),
@@ -148,7 +214,22 @@ def evaluate_safe_kld_gate(
     horizon: int = 24,
     p_err_observed: float | None = None,
 ) -> dict[str, Any]:
-    """Check single-step KLD against the cross-family 0.000685 nats safe ceiling."""
+    """Compare divergence with the calibrated 0.000685-nat ceiling.
+
+    Args:
+        kld_nats: Single-step Kullback-Leibler divergence in nats.
+        horizon: Length used for the cascade, leaving the fixed thresholds
+            unchanged.
+        p_err_observed: Measured error probability to use in place of the
+            fitted estimate.
+
+    Returns:
+        Threshold flags, risk tier, 24-token envelope and cascade estimates.
+
+    Raises:
+        ValueError: Divergence is negative or the cascade inputs are
+            invalid.
+    """
     if kld_nats < 0.0:
         raise ValueError("kld_nats must be non-negative")
     p_err_est = (
@@ -157,7 +238,11 @@ def evaluate_safe_kld_gate(
         else (1.0 - math.exp(-KLD_FLIP_A * (float(kld_nats) ** KLD_FLIP_BETA)))
     )
     cascade = absorbing_markov_cascade(p_err_est, horizon=horizon)
-    stretched_env = math.exp(-((float(kld_nats) / STRETCH_SCALE) ** STRETCH_BETA)) if kld_nats > 0.0 else 1.0
+    stretched_env = (
+        math.exp(-((float(kld_nats) / STRETCH_SCALE) ** STRETCH_BETA))
+        if kld_nats > 0.0
+        else 1.0
+    )
 
     if kld_nats <= SAFE_KLD_CEILING_90_NATS:
         tier = "SAFE_90PCT_CEILING"
@@ -173,9 +258,12 @@ def evaluate_safe_kld_gate(
         "kld_nats": round(float(kld_nats), 8),
         "safe_ceiling_90_nats": SAFE_KLD_CEILING_90_NATS,
         "safe_ceiling_80_nats": SAFE_KLD_CEILING_80_NATS,
-        "passes_strict_90pct_gate": float(kld_nats) <= SAFE_KLD_CEILING_90_NATS,
+        "passes_strict_90pct_gate": float(kld_nats)
+        <= SAFE_KLD_CEILING_90_NATS,
         "passes_naive_0p10_gate": float(kld_nats) <= NAIVE_KLD_GATE_NATS,
-        "naive_gate_false_green_trap": SAFE_KLD_CEILING_90_NATS < float(kld_nats) <= NAIVE_KLD_GATE_NATS,
+        "naive_gate_false_green_trap": SAFE_KLD_CEILING_90_NATS
+        < float(kld_nats)
+        <= NAIVE_KLD_GATE_NATS,
         "tier": tier,
         "stretched_exp_envelope_24tok": round(stretched_env, 6),
         "absorbing_cascade": cascade,

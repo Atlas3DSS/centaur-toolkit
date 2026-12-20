@@ -1,21 +1,11 @@
 #!/usr/bin/env python3
-"""Centaur Toolkit v0.2 — Unified Non-Interactive CLI (centaur-kit).
+"""Run the eight Centaur Toolkit checks from a non-interactive CLI.
 
-Wraps all 8 standalone pure-stdlib tools under one deterministic CLI:
-  1. seal     -> Pre-registration & code SHA-256 lock / verify
-  2. scalpel  -> 4-Cut Falsification Scalpel (permutation, McNemar, Cut-4a, Cut-4b)
-  3. radar    -> Layer-2 Bubble-Edge Radar (TW1-TW4, certifies_zero_unknowns=false)
-  4. pke      -> 5-Action DP, PKE interval gate, Kink-Aware Foveation, MVQ, Accuracy & Quant Knee
-  5. ledger   -> Verified Ledger SQLite CAS + replayed hash-chained commits & wake queue
-  6. hygiene  -> Pragma-free strict coverage, multi-surface leak scanner & anti-slop linter
-  7. energy   -> Standard-Candle Joules / Net-Correct & 0.000685 nats Safe-KLD checker
-  8. breaker  -> Bad-Loop Circuit Breaker, Self-Copy Confidence Trap & Commit-or-Keep
-  9. demo     -> End-to-end zero-mock verification across all 8 tools in a temp directory
-
-Exit codes:
-  0 = PASS / CERTIFIED / CONTINUE / COMMIT
-  2 = FAIL_CLOSED / TAMPER / ORANGE_AMBIGUITY / HALT_ESCALATE / KEEP_PRIOR
+The seal, scalpel, radar, pke, ledger, hygiene, energy and breaker commands
+print JSON reports. The demo exercises all eight in a temporary workspace.
+Gate decisions use exit code 0 for success and 2 for a stop.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -38,18 +28,40 @@ from centaur_toolkit.verified_ledger_core import VerifiedLedger
 
 
 def _load_json(path_str: str) -> Any:
+    """Read a JSON value from a file or standard input.
+
+    Args:
+        path_str: UTF-8 input path, or '-' to read standard input.
+
+    Returns:
+        Decoded JSON value.
+
+    Raises:
+        OSError: The input cannot be read.
+        json.JSONDecodeError: The input is invalid JSON.
+    """
     if path_str == "-":
         return json.loads(sys.stdin.read())
     return json.loads(Path(path_str).read_text(encoding="utf-8"))
 
 
 def run_all_tools_demo() -> dict[str, Any]:
-    """Execute a real zero-mock end-to-end verification across all 8 toolkit modules."""
+    """Exercise all eight tools with temporary files and synthetic data.
+
+    Returns:
+        Selected results and a demo_passed flag that checks the expected
+        successes and rejections.
+
+    Raises:
+        OSError: The temporary workspace cannot be created or used.
+    """
     with tempfile.TemporaryDirectory(prefix="centaur_demo_") as td:
         root = Path(td)
         proto = root / "protocol.md"
         code = root / "worker.py"
-        proto.write_text("# Demo Protocol\nExact sealed threshold.\n", encoding="utf-8")
+        proto.write_text(
+            "# Demo Protocol\nExact sealed threshold.\n", encoding="utf-8"
+        )
         code.write_text("def run():\n    return 42\n", encoding="utf-8")
 
         # 1. Seal & Verify
@@ -68,8 +80,12 @@ def run_all_tools_demo() -> dict[str, Any]:
         )
 
         # 2. 4-Cut Scalpel
-        decoy = scalpel_4cut.evaluate_cut4a_decoy(decoy_name="norm_reflect", verifier_accepted=False)
-        toggle = scalpel_4cut.check_toggle_off_identity([1.0, 2.0, 3.0], [1.0, 2.0, 3.0])
+        decoy = scalpel_4cut.evaluate_cut4a_decoy(
+            decoy_name="norm_reflect", verifier_accepted=False
+        )
+        toggle = scalpel_4cut.check_toggle_off_identity(
+            [1.0, 2.0, 3.0], [1.0, 2.0, 3.0]
+        )
 
         # 3. Radar
         rad = radar_wrapper.run_radar_selftest()
@@ -82,12 +98,24 @@ def run_all_tools_demo() -> dict[str, Any]:
             eta_bounds=(0.5, 0.5),
             d_total_bounds=(0.4, 0.6),
         )
-        mvq = pke_costing_gate.mvq_information_bounds(action_probs=[0.5, 0.5], channel_noise_eps=0.10)
+        mvq = pke_costing_gate.mvq_information_bounds(
+            action_probs=[0.5, 0.5], channel_noise_eps=0.10
+        )
 
         # 5. Verified Ledger
         with VerifiedLedger(root / "ledger.sqlite") as led:
-            c1 = led.commit_or_keep(item_key="model_a", payload=b"v1", metric=0.90, invariants_ok=True)
-            c2 = led.commit_or_keep(item_key="model_a", payload=b"bad", metric=0.80, invariants_ok=True)
+            c1 = led.commit_or_keep(
+                item_key="model_a",
+                payload=b"v1",
+                metric=0.90,
+                invariants_ok=True,
+            )
+            c2 = led.commit_or_keep(
+                item_key="model_a",
+                payload=b"bad",
+                metric=0.80,
+                invariants_ok=True,
+            )
             led.enqueue_hold_trigger(
                 item_id="q1",
                 wake_condition="patch_released",
@@ -99,9 +127,15 @@ def run_all_tools_demo() -> dict[str, Any]:
         hyg = audit_hygiene.scan_workspace_hygiene(root)
 
         # 7. Standard Candle & Safe-KLD
-        e_int = standard_candle_energy.integrate_energy_joules([(0.0, 200.0), (10.0, 200.0)])
+        e_int = standard_candle_energy.integrate_energy_joules(
+            [(0.0, 200.0), (10.0, 200.0)]
+        )
         candle = standard_candle_energy.compute_standard_candle(
-            total_joules=e_int["total_joules"], total_tokens=1000, n_correct=80, n_wrong=10, n_abstained=10
+            total_joules=e_int["total_joules"],
+            total_tokens=1000,
+            n_correct=80,
+            n_wrong=10,
+            n_abstained=10,
         )
         kld = standard_candle_energy.evaluate_safe_kld_gate(0.05)
 
@@ -151,14 +185,24 @@ def run_all_tools_demo() -> dict[str, Any]:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Construct the parser for centaur-kit.
+
+    Returns:
+        Argument parser with tool, action and option definitions.
+    """
     ap = argparse.ArgumentParser(
         prog="centaur-kit",
-        description="Centaur Toolkit v0.2 — Standalone Falsification, Verification, Breaker & Costing CLI.",
+        description=(
+            "Centaur Toolkit v0.2 — Standalone Falsification, "
+            "Verification, Breaker & Costing CLI."
+        ),
     )
     sub = ap.add_subparsers(dest="tool", required=True)
 
     # Tool 1: seal
-    p_seal = sub.add_parser("seal", help="Create or verify SHA-256 pre-registration seals")
+    p_seal = sub.add_parser(
+        "seal", help="Create or verify SHA-256 pre-registration seals"
+    )
     p_seal.add_argument("action", choices=("create", "verify"))
     p_seal.add_argument("--root", required=True)
     p_seal.add_argument("--seal-json", required=True)
@@ -169,45 +213,103 @@ def build_parser() -> argparse.ArgumentParser:
     # Tool 2: scalpel
     p_sc = sub.add_parser("scalpel", help="4-Cut Falsification Scalpel tests")
     p_sc.add_argument("action", choices=("perm", "mcnemar", "cut4a", "cut4b"))
-    p_sc.add_argument("--input", required=True, help="JSON file path or '-' for stdin")
+    p_sc.add_argument(
+        "--input", required=True, help="JSON file path or '-' for stdin"
+    )
 
     # Tool 3: radar
     p_rad = sub.add_parser("radar", help="Layer-2 Bubble-Edge Radar (TW1-TW4)")
-    p_rad.add_argument("action", choices=("tw1", "tw2", "tw3", "tw4", "selftest"))
-    p_rad.add_argument("--input", default=None, help="JSON file path or '-' for stdin")
+    p_rad.add_argument(
+        "action", choices=("tw1", "tw2", "tw3", "tw4", "selftest")
+    )
+    p_rad.add_argument(
+        "--input", default=None, help="JSON file path or '-' for stdin"
+    )
 
     # Tool 4: pke
-    p_pke = sub.add_parser("pke", help="5-Action Optimal Stopping, PKE Gate, Foveation & Costing")
-    p_pke.add_argument("action", choices=("dp", "sandwich", "foveate", "batch", "mvq", "accuracy", "quant-knee"))
-    p_pke.add_argument("--input", required=True, help="JSON file path or '-' for stdin")
+    p_pke = sub.add_parser(
+        "pke", help="5-Action Optimal Stopping, PKE Gate, Foveation & Costing"
+    )
+    p_pke.add_argument(
+        "action",
+        choices=(
+            "dp",
+            "sandwich",
+            "foveate",
+            "batch",
+            "mvq",
+            "accuracy",
+            "quant-knee",
+        ),
+    )
+    p_pke.add_argument(
+        "--input", required=True, help="JSON file path or '-' for stdin"
+    )
 
     # Tool 5: ledger
-    p_led = sub.add_parser("ledger", help="Verified Ledger SQLite CAS + replayed hash-chained commits")
+    p_led = sub.add_parser(
+        "ledger",
+        help="Verified Ledger SQLite CAS + replayed hash-chained commits",
+    )
     p_led.add_argument("action", choices=("commit", "verify", "hold", "poll"))
     p_led.add_argument("--db", required=True)
-    p_led.add_argument("--input", default=None, help="JSON file path or '-' for stdin")
+    p_led.add_argument(
+        "--input", default=None, help="JSON file path or '-' for stdin"
+    )
 
     # Tool 6: hygiene
-    p_hyg = sub.add_parser("hygiene", help="Leak scanner (text/logs/PNG), pragma scanner, and anti-slop linter")
+    p_hyg = sub.add_parser(
+        "hygiene",
+        help=(
+            "Leak scanner (text/logs/PNG), pragma scanner, "
+            "and anti-slop linter"
+        ),
+    )
     p_hyg.add_argument("action", choices=("scan", "lint"))
     p_hyg.add_argument("--target", required=True)
 
     # Tool 7: energy
-    p_en = sub.add_parser("energy", help="Standard-Candle Joules / Net-Correct & Safe-KLD gate")
+    p_en = sub.add_parser(
+        "energy", help="Standard-Candle Joules / Net-Correct & Safe-KLD gate"
+    )
     p_en.add_argument("action", choices=("candle", "safe-kld"))
-    p_en.add_argument("--input", required=True, help="JSON file path or '-' for stdin")
+    p_en.add_argument(
+        "--input", required=True, help="JSON file path or '-' for stdin"
+    )
 
     # Tool 8: breaker
-    p_brk = sub.add_parser("breaker", help="Bad-Loop Circuit Breaker, Self-Copy Trap & Commit-or-Keep")
+    p_brk = sub.add_parser(
+        "breaker",
+        help="Bad-Loop Circuit Breaker, Self-Copy Trap & Commit-or-Keep",
+    )
     p_brk.add_argument("action", choices=("check", "commit-or-keep"))
-    p_brk.add_argument("--input", required=True, help="JSON file path or '-' for stdin")
+    p_brk.add_argument(
+        "--input", required=True, help="JSON file path or '-' for stdin"
+    )
 
     # End-to-end demo
-    sub.add_parser("demo", help="Run zero-mock end-to-end verification across all 8 tools")
+    sub.add_parser(
+        "demo", help="Run zero-mock end-to-end verification across all 8 tools"
+    )
     return ap
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run one command and write its JSON report to standard output.
+
+    Args:
+        argv: Command arguments excluding the program name, or None for
+            sys.argv.
+
+    Returns:
+        Zero on success or two when the selected gate stops the run.
+
+    Raises:
+        SystemExit: The parser handles help or invalid arguments.
+        OSError: An input or output file cannot be accessed.
+        ValueError: JSON or a tool parameter is invalid.
+        KeyError: A required input field is missing.
+    """
     args = build_parser().parse_args(argv)
     out: dict[str, Any]
     exit_code = 0
@@ -234,7 +336,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.tool == "scalpel":
         raw = _load_json(args.input)
         if args.action == "perm":
-            out = scalpel_4cut.paired_permutation_test(raw["xs"], raw["ys"], n_perm=raw.get("n_perm", 1000))
+            out = scalpel_4cut.paired_permutation_test(
+                raw["xs"], raw["ys"], n_perm=raw.get("n_perm", 1000)
+            )
         elif args.action == "mcnemar":
             out = scalpel_4cut.exact_mcnemar_test(raw["a_pass"], raw["b_pass"])
         elif args.action == "cut4a":
@@ -246,7 +350,9 @@ def main(argv: list[str] | None = None) -> int:
             exit_code = 0 if out["passed"] else 2
         else:
             out = scalpel_4cut.check_toggle_off_identity(
-                raw["baseline_outputs"], raw["toggle_off_outputs"], max_abs_tol=raw.get("max_abs_tol", 0.0)
+                raw["baseline_outputs"],
+                raw["toggle_off_outputs"],
+                max_abs_tol=raw.get("max_abs_tol", 0.0),
             )
             exit_code = 0 if out["passed"] else 2
     elif args.tool == "radar":
@@ -258,7 +364,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.action == "tw1":
                 out = radar_wrapper.tw1_good_turing(raw["observations"])
             elif args.action == "tw2":
-                out = radar_wrapper.tw2_neptune_residuals(raw["residuals"], raw.get("covariates"))
+                out = radar_wrapper.tw2_neptune_residuals(
+                    raw["residuals"], raw.get("covariates")
+                )
             elif args.action == "tw3":
                 out = radar_wrapper.tw3_variance_excess(
                     raw["replicate_groups"],
@@ -292,14 +400,19 @@ def main(argv: list[str] | None = None) -> int:
             exit_code = 0 if out["initial_gate"]["is_certified"] else 2
         elif args.action == "batch":
             out = pke_costing_gate.schedule_attention_batch(
-                raw["evpis"], raw["delays"], c_fresh=raw.get("c_fresh", 1.2), alpha_convex=raw.get("alpha_convex", 0.75)
+                raw["evpis"],
+                raw["delays"],
+                c_fresh=raw.get("c_fresh", 1.2),
+                alpha_convex=raw.get("alpha_convex", 0.75),
             )
         elif args.action == "mvq":
             out = pke_costing_gate.mvq_information_bounds(**raw)
         elif args.action == "accuracy":
             out = pke_costing_gate.accuracy_costing_curve(**raw)
         else:
-            out = pke_costing_gate.detect_quantization_pareto_knee(raw["operating_points"])
+            out = pke_costing_gate.detect_quantization_pareto_knee(
+                raw["operating_points"]
+            )
     elif args.tool == "ledger":
         with VerifiedLedger(Path(args.db)) as led:
             if args.action == "verify":
@@ -338,7 +451,9 @@ def main(argv: list[str] | None = None) -> int:
         raw = _load_json(args.input)
         if args.action == "candle":
             if "power_trace" in raw:
-                integ = standard_candle_energy.integrate_energy_joules(raw["power_trace"])
+                integ = standard_candle_energy.integrate_energy_joules(
+                    raw["power_trace"]
+                )
                 total_j = integ["total_joules"]
             else:
                 total_j = float(raw["total_joules"])
@@ -366,7 +481,9 @@ def main(argv: list[str] | None = None) -> int:
                 raw["steps"],
                 max_stagnant=int(raw.get("max_stagnant", 2)),
                 min_improve=float(raw.get("min_improve", 1e-9)),
-                conf_jump_threshold=float(raw.get("conf_jump_threshold", 0.15)),
+                conf_jump_threshold=float(
+                    raw.get("conf_jump_threshold", 0.15)
+                ),
             )
             exit_code = 0 if not out["halted"] else 2
         else:
