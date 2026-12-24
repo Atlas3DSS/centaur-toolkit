@@ -71,6 +71,16 @@ _SLOP_RULES: list[tuple[str, str]] = [
     ),
 ]
 
+# T1 precompiled DFA pattern tables (compiled once at module load).
+_COMPILED_LEAK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (name, re.compile(pat, flags=re.IGNORECASE)) for name, pat in _LEAK_RULES
+)
+_COMPILED_SLOP_RULES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (name, re.compile(pat, flags=re.IGNORECASE)) for name, pat in _SLOP_RULES
+)
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
+_BACKTICK_RE = re.compile(r"`[^`]+`")
+
 
 def scan_pragma_exclusions(py_files: Sequence[Path]) -> dict[str, Any]:
     """Find coverage exclusions in Python comment tokens.
@@ -305,13 +315,16 @@ def scan_leaks_text(
     Raises:
         re.error: A supplied regular expression is invalid.
     """
-    rules = list(_LEAK_RULES) + [
-        (f"custom_{i}", pat) for i, pat in enumerate(extra_patterns)
-    ]
+    rules: tuple[tuple[str, re.Pattern[str]], ...] = _COMPILED_LEAK_RULES
+    if extra_patterns:
+        rules = rules + tuple(
+            (f"custom_{i}", re.compile(pat, flags=re.IGNORECASE))
+            for i, pat in enumerate(extra_patterns)
+        )
     hits: list[dict[str, Any]] = []
     for lineno, line in enumerate(text.splitlines(), start=1):
-        for rule_name, pat in rules:
-            m = re.search(pat, line, flags=re.IGNORECASE)
+        for rule_name, compiled in rules:
+            m = compiled.search(line)
             if m:
                 hits.append(
                     {
@@ -437,10 +450,10 @@ def lint_markdown_prose(
             continue
         if in_code:
             continue
-        check_excl = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", line)
-        for rule_name, pat in _SLOP_RULES:
+        check_excl = _MD_IMAGE_RE.sub("", line)
+        for rule_name, compiled in _COMPILED_SLOP_RULES:
             target = check_excl if rule_name == "exclamation_prose" else line
-            m = re.search(pat, target, flags=re.IGNORECASE)
+            m = compiled.search(target)
             if m:
                 issues.append(
                     {
@@ -452,7 +465,7 @@ def lint_markdown_prose(
                 )
         if not stripped.startswith("|") and not stripped.startswith("#"):
             words = len(stripped.split())
-            ticks = len(re.findall(r"`[^`]+`", stripped))
+            ticks = len(_BACKTICK_RE.findall(stripped))
             if words > 140 and ticks >= 12:
                 issues.append(
                     {

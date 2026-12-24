@@ -8,54 +8,19 @@ the current heads and wake queue against recorded transitions.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from centaur_toolkit.seal_prereg import (
+    canonical_json_bytes as _canon,
+    sha256_bytes as _sha256,
+    utc_now_iso as _utc_now,
+)
+
 SCHEMA = "centaur-verified-ledger-v2"
 GENESIS_HASH = "0" * 64
-
-
-def _utc_now() -> str:
-    """Read the current time for a ledger entry.
-
-    Returns:
-        UTC timestamp in ISO 8601 format with a trailing Z.
-    """
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _canon(obj: Any) -> bytes:
-    """Serialize data for reproducible ledger hashes.
-
-    Args:
-        obj: Metadata or audit entry to serialize.
-
-    Returns:
-        Compact UTF-8 JSON bytes with sorted keys.
-
-    Raises:
-        TypeError: A value cannot be encoded as JSON.
-        ValueError: The object contains a cycle or non-finite number.
-    """
-    return json.dumps(
-        obj, sort_keys=True, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
-
-
-def _sha256(data: bytes) -> str:
-    """Compute a ledger digest.
-
-    Args:
-        data: Payload or serialized entry to hash.
-
-    Returns:
-        Lowercase hexadecimal SHA-256 digest.
-    """
-    return hashlib.sha256(data).hexdigest()
 
 
 class LedgerIntegrityError(RuntimeError):

@@ -15,17 +15,6 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from centaur_toolkit import (
-    audit_hygiene,
-    circuit_breaker,
-    pke_costing_gate,
-    radar_wrapper,
-    scalpel_4cut,
-    seal_prereg,
-    standard_candle_energy,
-)
-from centaur_toolkit.verified_ledger_core import VerifiedLedger
-
 
 def _load_json(path_str: str) -> Any:
     """Read a JSON value from a file or standard input.
@@ -56,6 +45,17 @@ def run_all_tools_demo() -> dict[str, Any]:
         OSError: The temporary workspace cannot be created or used.
     """
     with tempfile.TemporaryDirectory(prefix="centaur_demo_") as td:
+        from centaur_toolkit import (
+            audit_hygiene,
+            circuit_breaker,
+            pke_costing_gate,
+            radar_wrapper,
+            scalpel_4cut,
+            seal_prereg,
+            standard_candle_energy,
+        )
+        from centaur_toolkit.verified_ledger_core import VerifiedLedger
+
         root = Path(td)
         proto = root / "protocol.md"
         code = root / "worker.py"
@@ -318,6 +318,8 @@ def main(argv: list[str] | None = None) -> int:
         out = run_all_tools_demo()
         exit_code = 0 if out["demo_passed"] else 2
     elif args.tool == "seal":
+        from centaur_toolkit import seal_prereg
+
         root = Path(args.root)
         if args.action == "create":
             out = seal_prereg.seal_protocol_and_code(
@@ -334,6 +336,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             exit_code = 0 if out["passed"] else 2
     elif args.tool == "scalpel":
+        from centaur_toolkit import scalpel_4cut
+
         raw = _load_json(args.input)
         if args.action == "perm":
             out = scalpel_4cut.paired_permutation_test(
@@ -356,6 +360,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             exit_code = 0 if out["passed"] else 2
     elif args.tool == "radar":
+        from centaur_toolkit import radar_wrapper
+
         if args.action == "selftest":
             out = radar_wrapper.run_radar_selftest()
             exit_code = 0 if out["selftest_ok"] else 2
@@ -382,6 +388,8 @@ def main(argv: list[str] | None = None) -> int:
                     scores_b=raw.get("scores_b"),
                 )
     elif args.tool == "pke":
+        from centaur_toolkit import pke_costing_gate
+
         raw = _load_json(args.input)
         if args.action == "dp":
             out = pke_costing_gate.solve_bellman_5action_dp(**raw)
@@ -414,6 +422,8 @@ def main(argv: list[str] | None = None) -> int:
                 raw["operating_points"]
             )
     elif args.tool == "ledger":
+        from centaur_toolkit.verified_ledger_core import VerifiedLedger
+
         with VerifiedLedger(Path(args.db)) as led:
             if args.action == "verify":
                 out = led.verify_integrity()
@@ -441,6 +451,8 @@ def main(argv: list[str] | None = None) -> int:
                     now_utc=raw.get("now_utc"),
                 )
     elif args.tool == "hygiene":
+        from centaur_toolkit import audit_hygiene
+
         target = Path(args.target)
         if args.action == "scan":
             out = audit_hygiene.scan_workspace_hygiene(target)
@@ -448,6 +460,8 @@ def main(argv: list[str] | None = None) -> int:
             out = audit_hygiene.lint_markdown_prose(target)
         exit_code = 0 if out["passed"] else 2
     elif args.tool == "energy":
+        from centaur_toolkit import standard_candle_energy
+
         raw = _load_json(args.input)
         if args.action == "candle":
             if "power_trace" in raw:
@@ -475,6 +489,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             exit_code = 0 if out["passes_strict_90pct_gate"] else 2
     else:  # breaker
+        from centaur_toolkit import circuit_breaker
+
         raw = _load_json(args.input)
         if args.action == "check":
             out = circuit_breaker.evaluate_loop_trace(

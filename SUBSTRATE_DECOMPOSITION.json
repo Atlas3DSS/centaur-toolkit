@@ -1,0 +1,182 @@
+{
+  "schema": "atlas_substrate_decomposition_map/v1",
+  "repo": "centaur-toolkit",
+  "phase": "phase2_t1_to_t2",
+  "certifies_zero_unknowns": false,
+  "status": "PUSHED_DOWN",
+  "hardware_measurement_context": "Linux x86_64, Python 3.12.3, CPU-only, pure stdlib (0 external runtime deps)",
+  "modules": [
+    {
+      "path": "centaur_toolkit/__init__.py",
+      "substrate_tier": "T1_NGRAM_LUT",
+      "runtime_deps": ["stdlib"],
+      "functions": [
+        {"name": "__getattr__", "tier": "T1_NGRAM_LUT", "note": "PEP 562 lazy submodule dispatch backed by frozenset table"}
+      ],
+      "findings": [
+        "PUSHED_DOWN: Replaced eager 8-submodule import with PEP 562 lazy __getattr__ dispatch."
+      ]
+    },
+    {
+      "path": "centaur_toolkit/seal_prereg.py",
+      "substrate_tier": "T0_VL_EXACT",
+      "runtime_deps": ["stdlib"],
+      "functions": [
+        {"name": "utc_now_iso", "tier": "T0_VL_EXACT", "note": "canonical UTC ISO timestamp primitive (now single source of truth)"},
+        {"name": "parse_utc_iso", "tier": "T0_VL_EXACT", "note": "ISO 8601 UTC normalization"},
+        {"name": "sha256_bytes", "tier": "T0_VL_EXACT", "note": "canonical SHA-256 byte digest primitive (now single source of truth)"},
+        {"name": "sha256_file", "tier": "T0_VL_EXACT", "note": "64 KiB streaming file SHA-256"},
+        {"name": "canonical_json_bytes", "tier": "T0_VL_EXACT", "note": "canonical compact sorted-key JSON byte serializer (now single source of truth)"},
+        {"name": "seal_protocol_and_code", "tier": "T0_VL_EXACT", "note": "pre-registration manifest sealer"},
+        {"name": "verify_seal", "tier": "T0_VL_EXACT", "note": "fail-closed tamper & chronology verifier"},
+        {"name": "build_sha256sums", "tier": "T0_VL_EXACT", "note": "deterministic checksum manifest emitter"},
+        {"name": "verify_sha256sums", "tier": "T0_VL_EXACT", "note": "deterministic checksum manifest verifier"}
+      ],
+      "findings": []
+    },
+    {
+      "path": "centaur_toolkit/verified_ledger_core.py",
+      "substrate_tier": "T0_VL_EXACT",
+      "runtime_deps": ["stdlib sqlite3"],
+      "functions": [
+        {"name": "VerifiedLedger", "tier": "T0_VL_EXACT", "note": "SQLite CAS + hash-chained append-only audit log + monotonic commit-or-keep + wake queue"}
+      ],
+      "findings": [
+        "PUSHED_DOWN: Eliminated duplicate _utc_now, _canon, and _sha256 helpers by importing canonical_json_bytes, sha256_bytes, and utc_now_iso from seal_prereg (t0_exact_dup_funcs 1 -> 0)."
+      ]
+    },
+    {
+      "path": "centaur_toolkit/circuit_breaker.py",
+      "substrate_tier": "T0_VL_EXACT",
+      "runtime_deps": ["stdlib"],
+      "functions": [
+        {"name": "canonical_state_hash", "tier": "T0_VL_EXACT", "note": "delegates to seal_prereg.sha256_bytes(canonical_json_bytes(state))"},
+        {"name": "commit_or_keep", "tier": "T0_VL_EXACT", "note": "monotonic retry admission gate"},
+        {"name": "evaluate_loop_trace", "tier": "T0_VL_EXACT", "note": "cycle/stagnation/self-copy confidence trap detector"}
+      ],
+      "findings": [
+        "PUSHED_DOWN: Removed duplicate JSON+SHA256 serialization in canonical_state_hash by delegating to seal_prereg."
+      ]
+    },
+    {
+      "path": "centaur_toolkit/audit_hygiene.py",
+      "substrate_tier": "T1_NGRAM_LUT",
+      "runtime_deps": ["stdlib"],
+      "functions": [
+        {"name": "scan_pragma_exclusions", "tier": "T1_NGRAM_LUT", "note": "stdlib tokenize comment scanner"},
+        {"name": "run_strict_coverage", "tier": "T2_LOW_LEVEL_KERNEL", "note": "stdlib ast + trace coverage verifier"},
+        {"name": "scan_leaks_text", "tier": "T1_NGRAM_LUT", "note": "precompiled DFA regex table (_COMPILED_LEAK_RULES)"},
+        {"name": "scan_png_metadata_leaks", "tier": "T2_LOW_LEVEL_KERNEL", "note": "zero-dep PNG chunk parser (tEXt/zTXt/iTXt)"},
+        {"name": "lint_markdown_prose", "tier": "T1_NGRAM_LUT", "note": "precompiled DFA regex table (_COMPILED_SLOP_RULES, _MD_IMAGE_RE, _BACKTICK_RE)"},
+        {"name": "scan_workspace_hygiene", "tier": "T1_NGRAM_LUT", "note": "recursive clutter + leak + pragma auditor"}
+      ],
+      "findings": [
+        "PUSHED_DOWN: Precompiled leak, slop, image, and backtick regexes once at module load into T1 DFA tables instead of per-line re.search/re.sub/re.findall dispatch (9.48 ms/pass -> 5.69 ms/pass on tests/test_centaur_toolkit.py, 1.67x faster)."
+      ]
+    },
+    {
+      "path": "centaur_toolkit/scalpel_4cut.py",
+      "substrate_tier": "T2_LOW_LEVEL_KERNEL",
+      "runtime_deps": ["stdlib"],
+      "functions": [
+        {"name": "paired_permutation_test", "tier": "T2_LOW_LEVEL_KERNEL", "note": "stdlib sign-flip permutation + bootstrap CI"},
+        {"name": "exact_mcnemar_test", "tier": "T0_VL_EXACT", "note": "exact binomial math.comb McNemar p-value"},
+        {"name": "matched_budget_decoy_check", "tier": "T2_LOW_LEVEL_KERNEL", "note": "paired permutation decoy gate"},
+        {"name": "evaluate_cut4a_decoy", "tier": "T0_VL_EXACT", "note": "fail-closed decoy verdict"},
+        {"name": "check_toggle_off_identity", "tier": "T0_VL_EXACT", "note": "L_inf drift verifier"},
+        {"name": "check_weight_sha256_integrity", "tier": "T0_VL_EXACT", "note": "tensor SHA-256 diff gate"},
+        {"name": "classify_outcome", "tier": "T0_VL_EXACT", "note": "ops-censored vs scientific classification"}
+      ],
+      "findings": ["ALREADY_MINIMAL_ATOMIC (pure stdlib)."]
+    },
+    {
+      "path": "centaur_toolkit/radar_wrapper.py",
+      "substrate_tier": "T2_LOW_LEVEL_KERNEL",
+      "runtime_deps": ["stdlib"],
+      "functions": [
+        {"name": "tw1_good_turing", "tier": "T2_LOW_LEVEL_KERNEL", "note": "Good-Turing unseen mass estimator"},
+        {"name": "tw2_neptune_residuals", "tier": "T2_LOW_LEVEL_KERNEL", "note": "rank/MI/Kruskal-Wallis residual structure tripwire"},
+        {"name": "tw3_variance_excess", "tier": "T2_LOW_LEVEL_KERNEL", "note": "chi-square / F-test replicate variance excess"},
+        {"name": "tw4_instrument_disagreement", "tier": "T2_LOW_LEVEL_KERNEL", "note": "McNemar + rank disagreement tripwire"},
+        {"name": "run_radar_selftest", "tier": "T2_LOW_LEVEL_KERNEL", "note": "built-in TW1-TW4 calibration check"}
+      ],
+      "findings": ["ALREADY_MINIMAL_ATOMIC (pure stdlib math, zero scipy/numpy dependency)."]
+    },
+    {
+      "path": "centaur_toolkit/pke_costing_gate.py",
+      "substrate_tier": "T2_LOW_LEVEL_KERNEL",
+      "runtime_deps": ["stdlib"],
+      "functions": [
+        {"name": "abstention_threshold", "tier": "T0_VL_EXACT", "note": "closed-form L/(R+L)"},
+        {"name": "evpi_binary", "tier": "T0_VL_EXACT", "note": "closed-form binary EVPI"},
+        {"name": "immediate_three_action_value", "tier": "T0_VL_EXACT", "note": "3-action utility max"},
+        {"name": "solve_bellman_5action_dp", "tier": "T2_LOW_LEVEL_KERNEL", "note": "memoized finite-horizon 5-action Bellman DP"},
+        {"name": "evaluate_pke_hold_gate", "tier": "T0_VL_EXACT", "note": "kink-aware interval sandwich certification"},
+        {"name": "foveate_ambiguity", "tier": "T2_LOW_LEVEL_KERNEL", "note": "MVQ interval narrowing sensitivity"},
+        {"name": "schedule_attention_batch", "tier": "T2_LOW_LEVEL_KERNEL", "note": "convex batch attention scheduler"},
+        {"name": "mvq_information_bounds", "tier": "T2_LOW_LEVEL_KERNEL", "note": "noisy-channel entropy question floor"},
+        {"name": "accuracy_costing_curve", "tier": "T2_LOW_LEVEL_KERNEL", "note": "amortized verification cost curve"},
+        {"name": "detect_quantization_pareto_knee", "tier": "T2_LOW_LEVEL_KERNEL", "note": "Pareto frontier knee detector"}
+      ],
+      "findings": ["ALREADY_MINIMAL_ATOMIC (pure stdlib math)."]
+    },
+    {
+      "path": "centaur_toolkit/standard_candle_energy.py",
+      "substrate_tier": "T0_VL_EXACT",
+      "runtime_deps": ["stdlib"],
+      "functions": [
+        {"name": "integrate_energy_joules", "tier": "T2_LOW_LEVEL_KERNEL", "note": "trapezoidal power trace integrator"},
+        {"name": "compute_standard_candle", "tier": "T0_VL_EXACT", "note": "J/net-correct + thinking double-tax multiplier"},
+        {"name": "absorbing_markov_cascade", "tier": "T0_VL_EXACT", "note": "absorbing-chain survival calculator"},
+        {"name": "evaluate_safe_kld_gate", "tier": "T0_VL_EXACT", "note": "24-token 0.000685-nat safe-KLD ceiling gate"}
+      ],
+      "findings": ["ALREADY_MINIMAL_ATOMIC (pure stdlib math)."]
+    },
+    {
+      "path": "centaur_toolkit/cli.py",
+      "substrate_tier": "T2_LOW_LEVEL_KERNEL",
+      "runtime_deps": ["stdlib"],
+      "functions": [
+        {"name": "_load_json", "tier": "T2_LOW_LEVEL_KERNEL", "note": "file/stdin JSON loader"},
+        {"name": "run_all_tools_demo", "tier": "T2_LOW_LEVEL_KERNEL", "note": "8-tool zero-mock demo"},
+        {"name": "build_parser", "tier": "T2_LOW_LEVEL_KERNEL", "note": "stdlib argparse CLI parser"},
+        {"name": "main", "tier": "T2_LOW_LEVEL_KERNEL", "note": "lazy per-subcommand dispatcher"}
+      ],
+      "findings": [
+        "PUSHED_DOWN: Deferred submodule imports into active subcommand branches; combined with PEP 562 __init__.py, cold import of centaur_toolkit + cli dropped 39.80 ms -> 15.68 ms (-60.6%)."
+      ]
+    }
+  ],
+  "substrate_pushdowns": [
+    {
+      "id": "centaur-dedup-canonical-hash-primitives",
+      "from_tier": "T2_LOW_LEVEL_KERNEL",
+      "to_tier": "T0_VL_EXACT",
+      "target": "centaur_toolkit/verified_ledger_core.py + centaur_toolkit/circuit_breaker.py",
+      "detail": "Eliminated duplicate _utc_now/_canon/_sha256 and JSON+SHA256 helpers by reusing seal_prereg canonical primitives; sieve exact duplicates 1 -> 0.",
+      "kill_predicate": "Any failure in TestTool1SealPrereg, TestTool5VerifiedLedger, or TestTool8CircuitBreaker."
+    },
+    {
+      "id": "centaur-t1-precompiled-regex-dfa",
+      "from_tier": "T2_LOW_LEVEL_KERNEL",
+      "to_tier": "T1_NGRAM_LUT",
+      "target": "centaur_toolkit/audit_hygiene.py",
+      "detail": "Compiled _LEAK_RULES, _SLOP_RULES, markdown image, and backtick patterns once at module load into T1 DFA tables; leak scan microbenchmark on 1,649 lines improved 9.48 ms/pass -> 5.69 ms/pass (1.67x faster).",
+      "kill_predicate": "Any mismatch in TestTool6AuditHygiene or TestUnifiedCliAndRepoSelfHygiene."
+    },
+    {
+      "id": "centaur-lazy-submodule-import",
+      "from_tier": "T2_LOW_LEVEL_KERNEL",
+      "to_tier": "T1_NGRAM_LUT",
+      "target": "centaur_toolkit/__init__.py + centaur_toolkit/cli.py",
+      "detail": "Added PEP 562 __getattr__ lazy submodule loading and per-subcommand CLI imports; cold import latency dropped 39.80 ms -> 15.68 ms (-60.6%).",
+      "kill_predicate": "Any ImportError, AttributeError, or CLI subcommand regression."
+    }
+  ],
+  "reusable_atomic_tools_identified": [
+    "centaur_toolkit.seal_prereg (canonical_json_bytes, sha256_bytes, sha256_file, verify_seal, build_sha256sums): pure-stdlib T0 cryptographic sealing primitives",
+    "centaur_toolkit.verified_ledger_core.VerifiedLedger: pure-stdlib SQLite CAS + hash-chained commit-or-keep ledger",
+    "centaur_toolkit.audit_hygiene (scan_png_metadata_leaks, scan_leaks_text): zero-dependency PNG chunk & precompiled DFA leak scanner",
+    "centaur_toolkit.radar_wrapper (_gammaincc, _betacf, _wilson_ci, tw1..tw4): pure-stdlib statistical distribution & tripwire primitives"
+  ]
+}

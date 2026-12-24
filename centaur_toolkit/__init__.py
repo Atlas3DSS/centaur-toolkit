@@ -2,16 +2,8 @@
 
 from __future__ import annotations
 
-from centaur_toolkit import (
-    audit_hygiene,
-    circuit_breaker,
-    pke_costing_gate,
-    radar_wrapper,
-    scalpel_4cut,
-    seal_prereg,
-    standard_candle_energy,
-    verified_ledger_core,
-)
+import importlib
+from types import ModuleType
 
 __version__ = "0.2.0"
 
@@ -26,3 +18,13 @@ __all__ = [
     "standard_candle_energy",
     "circuit_breaker",
 ]
+_SUBMODULES = frozenset(__all__[1:])
+
+
+def __getattr__(name: str) -> ModuleType:
+    """Lazily import Centaur Toolkit submodules on first attribute access."""
+    if name in _SUBMODULES:
+        mod = importlib.import_module(f"centaur_toolkit.{name}")
+        globals()[name] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

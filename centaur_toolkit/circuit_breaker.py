@@ -9,9 +9,9 @@ The separate commit gate chooses which state to retain.
 
 from __future__ import annotations
 
-import hashlib
-import json
 from typing import Any, Sequence
+
+from centaur_toolkit.seal_prereg import canonical_json_bytes, sha256_bytes
 
 SCHEMA = "centaur-circuit-breaker-v1"
 
@@ -29,10 +29,7 @@ def canonical_state_hash(state: Any) -> str:
         TypeError: The state contains an unsupported JSON type.
         ValueError: The state contains a cycle or non-finite number.
     """
-    raw = json.dumps(
-        state, sort_keys=True, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()
+    return sha256_bytes(canonical_json_bytes(state))
 
 
 def commit_or_keep(
