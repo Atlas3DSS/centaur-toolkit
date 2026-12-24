@@ -7,7 +7,7 @@ name = "centaur-toolkit"
 version = "0.2.0"
 description = "Standalone pure-Python falsification, verification, circuit-breaker, and decision-costing suite."
 readme = "README.md"
-license = {text = "Apache-2.0"}
+license = {text = "LicenseRef-Apache-2.0-WITH-MITNC-1.0"}
 requires-python = ">=3.10"
 dependencies = []
 authors = [

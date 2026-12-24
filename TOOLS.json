@@ -200,7 +200,7 @@
         },
         {
           "action": "safe-kld",
-          "input_schema": {"kld_nats": "float", "horizon": "int (optional, default 24)", "p_err_observed": "float (optional)"},
+          "input_schema": {"kld_nats": "float", "horizon": "int (optional, default 24; must equal 24 for calibrated gate)", "p_err_observed": "float (optional)"},
           "exit_0": "SAFE_90PCT_CEILING (kld_nats <= 0.000685 nats).",
           "exit_2": "Exceeds 0.000685 nats ceiling (BORDERLINE, FALSE_GREEN_RISK_ZONE, or SEVERE_COLLAPSE_ZONE)."
         }

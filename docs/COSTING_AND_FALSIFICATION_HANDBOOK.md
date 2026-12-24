@@ -1,6 +1,6 @@
 # Centaur Toolkit v0.2 — Costing and Falsification Handbook
 
-This handbook preserves the complete verified equations, phase boundaries, failure-mode catches, and operational guardrails implemented in Centaur Toolkit v0.2. Every boundary below is grounded in machine-checked Lean 4.36.0 proofs or audited empirical benchmarks, with scope limitations stated explicitly.
+This handbook preserves the complete verified equations, phase boundaries, failure-mode catches, and operational guardrails implemented in Centaur Toolkit v0.2. Every boundary below is grounded in external machine-checked Lean 4.36.0 proofs (archived separately; `.lean` sources are not bundled in this pure-Python checkout) or audited empirical benchmarks, with scope limitations stated explicitly.
 
 ---
 
@@ -45,7 +45,7 @@ D_total = d_wait + N_blocked * c_burn + lambda_rot * L_rot
 
 5. **`LOOP_STEP (</think>)` (Internal Compute Looping):** Adds zero external information (`I_ext = 0`); pays token cost `c_tok` per step to shift posterior `p_t -> p_{t+1}` via latent computation.
 
-Continue holding or looping strictly when `E[Delta_V_next] > c_step + d_wait`. Six exact phase laws govern this decision space (backed by 20 machine-checked Lean 4.36.0 theorems):
+Continue holding or looping strictly when `E[Delta_V_next] > c_step + d_wait`. Six exact phase laws govern this decision space (externally checked by 20 Lean 4.36.0 theorems; `.lean` proof sources are external to this pure-Python checkout and not re-checked by `centaur-kit`):
 
 | Phase Law | Exact Closed-Form Condition | Calibrated Reference & Failure Catch |
 | :--- | :--- | :--- |
@@ -60,8 +60,8 @@ Continue holding or looping strictly when `E[Delta_V_next] > c_step + d_wait`. S
 
 Given only coarse prior intervals `[evpi_lo, evpi_hi]`, `[c_ask_1_lo, c_ask_1_hi]`, `[eta_lo, eta_hi]`, and `[d_total_lo, d_total_hi]`, piecewise-linear geometry guarantees exact global extrema over endpoints and internal kinks `evpi in {c_ask_0, c_ask_1}`:
 
-- **GREEN (`CERTIFIED_HOLD_UNTIL`):** Pessimistic lower bound `LB_hold > 0`. Holding is provably optimal without knowing exact point parameters.
-- **BLUE (`CERTIFIED_ACT_OR_ASK_NOW`):** Optimistic upper bound `UB_hold < 0`. Immediate 3-action execution is provably optimal.
+- **GREEN (`CERTIFIED_HOLD_UNTIL`):** Pessimistic lower bound `LB_hold > 0`. Holding is optimal within the supplied 5-action DP cost model without knowing exact point parameters inside the declared intervals.
+- **BLUE (`CERTIFIED_ACT_OR_ASK_NOW`):** Optimistic upper bound `UB_hold < 0`. Immediate 3-action execution is optimal within the supplied 5-action DP cost model inside the declared intervals.
 - **ORANGE (`AMBIGUITY_ZONE`):** `LB_hold <= 0 <= UB_hold`. Coarse priors cannot decide; live measurement or foveated probing is mandatory.
 
 Across `400` sampled instances, certified `GREEN`/`BLUE` decisions achieved `100.0%` agreement and `0.00000` regret against both 1-step and 4-step Bellman DP. Certified coverage dropped from `96.5%` at `+/-5%` priors (`3.5%` Orange) and `84.75%` at `+/-15%` (`15.25%` Orange) to `42.0%` at `+/-50%` priors (`58.0%` Orange).

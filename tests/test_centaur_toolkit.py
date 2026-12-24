@@ -1149,6 +1149,59 @@ class TestTool7StandardCandleA4(unittest.TestCase):
         with self.assertRaises(ValueError):
             standard_candle_energy.absorbing_markov_cascade(1.2, horizon=24)
 
+        # Fail-closed finite-value guards (NaN / Inf) and 24-token horizon
+        for bad_val in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                standard_candle_energy.integrate_energy_joules(
+                    [(bad_val, 100.0), (1.0, 100.0)]
+                )
+            with self.assertRaises(ValueError):
+                standard_candle_energy.integrate_energy_joules(
+                    [(0.0, 100.0), (1.0, bad_val)]
+                )
+            with self.assertRaises(ValueError):
+                standard_candle_energy.compute_standard_candle(
+                    total_joules=bad_val,
+                    total_tokens=100,
+                    n_correct=10,
+                    n_wrong=1,
+                )
+            with self.assertRaises(ValueError):
+                standard_candle_energy.compute_standard_candle(
+                    total_joules=100.0,
+                    total_tokens=100,
+                    n_correct=10,
+                    n_wrong=1,
+                    baseline_tokens=100,
+                    baseline_mtp_accept=bad_val,
+                    actual_mtp_accept=0.5,
+                )
+            with self.assertRaises(ValueError):
+                standard_candle_energy.compute_standard_candle(
+                    total_joules=100.0,
+                    total_tokens=100,
+                    n_correct=10,
+                    n_wrong=1,
+                    baseline_tokens=100,
+                    baseline_mtp_accept=0.5,
+                    actual_mtp_accept=bad_val,
+                )
+            with self.assertRaises(ValueError):
+                standard_candle_energy.absorbing_markov_cascade(
+                    bad_val, horizon=24
+                )
+            with self.assertRaises(ValueError):
+                standard_candle_energy.evaluate_safe_kld_gate(bad_val)
+            with self.assertRaises(ValueError):
+                standard_candle_energy.evaluate_safe_kld_gate(
+                    0.0005, p_err_observed=bad_val
+                )
+        for bad_horizon in (1, 12, 48):
+            with self.assertRaises(ValueError):
+                standard_candle_energy.evaluate_safe_kld_gate(
+                    0.0005, horizon=bad_horizon
+                )
+
 
 class TestTool8CircuitBreaker(unittest.TestCase):
     """Exercise retry alarms and the commit gate."""

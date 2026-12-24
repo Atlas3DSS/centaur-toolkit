@@ -38,13 +38,16 @@ deliberate failures. The statistical tests use seeded resampling.
 
 The historical results below come from separate evaluations. They cover
 300 blind `AA-Omniscience-Public-v1.1` items, 180 disjoint items per
-Lyra-326M checkpoint on an RTX 4090, and 111 operating points for
+Lyra-326M checkpoint (`bfloat16`) on an RTX 4090, and 111 operating points for
 24-token greedy decoding (88 Qwen3.5 and 23 Lyra). The reported
-`0.000685`-nat threshold is specific to that calibration. This checkout
-includes the [summary figure](docs/assets/lyra_326m_dogfood_rtx4090.png)
-and reported metrics. It lacks the original item lists, model weights,
-inference scripts and raw power and evaluation logs needed to replay
-those runs.
+`0.000685`-nat threshold is specific to that 24-token calibration
+(`evaluate_safe_kld_gate` rejects `horizon != 24` fail-closed). This checkout
+includes the [summary figure](docs/assets/lyra_326m_dogfood_rtx4090.png),
+reported metrics, and a root [SHA256SUMS.txt](SHA256SUMS.txt) manifest. It
+lacks the original item lists, model weights, inference scripts, and raw power
+and evaluation logs needed to replay those runs; wall-clock runtimes and peak
+RAM/VRAM footprints for the external `Qwen3.5-0.8B/4B` and `Lyra-326M` GPU
+dogfood runs are `[00]` unlogged in this pure-Python checkout.
 
 ### Step-by-step installation and reproduction
 
@@ -126,7 +129,7 @@ for the derivations, [TOOLS.json](TOOLS.json) for input schemas and
 The items below are chosen human, design, and licensing commitments. They carry zero evidential weight inside formal checks, statistical gates, or empirical verdicts:
 
 - **Package design & scope choices:** Restricting `centaur-toolkit` to pure Python `>= 3.10` standard library with zero external runtime dependencies, non-interactive JSON-to-stdout CLI conventions (`0` `input()` prompts), and exit code `2` fail-closed semantics are engineering preferences chosen for portability and auditability.
-- **Licensing & redistribution boundaries:** Releasing this codebase under `Apache-2.0` (`LICENSE`) while evaluating external open weights licensed under `CC-BY-NC-4.0` (`luka0x12/Lyra-326M`) is a legal and governance commitment.
+- **Licensing & redistribution boundaries:** Releasing this codebase under `LicenseRef-Apache-2.0-WITH-MITNC-1.0` (`Apache-2.0` with the `MITNC-1.0` Section 2 exclusion in [`LICENSE`](LICENSE)) while evaluating external open weights licensed under `CC-BY-NC-4.0` (`luka0x12/Lyra-326M`) is a legal and governance commitment.
 - **Open-science ethos & personal reminders:** The self-deception framing (*Richard Feynman, 1974*), the practice of publishing negative findings openly, the call for prior art or counterexamples (`nulspec.com/questions`), and the closing reminder to step away from the screen are personal and cultural commitments rather than empirical claims.
 
 ---
@@ -221,7 +224,7 @@ centaur-kit breaker commit-or-keep --input proposal_pair.json
 
 ## 3. Live Hardware Dogfood (`luka0x12/Lyra-326M` on RTX 4090)
 
-This section summarizes an external RTX 4090 GPU dogfood evaluating every tool in `centaur-toolkit` (`v0.2.0`) against an independent small open model family - `luka0x12/Lyra-326M-base` and `luka0x12/Lyra-326M-Instruct` (Apache-2.0 code, CC-BY-NC-4.0 weights; `326,160,384` parameters, `219/219` tensors pre/post SHA-256 identical, Cut-4b Toggle-OFF `0.0` KLD and `0` `uint16` diffs across `180` disjoint evaluation items per checkpoint; raw GPU inference scripts and power/evaluation JSON logs are external to this pure-Python package repository):
+This section summarizes an external RTX 4090 GPU dogfood evaluating every tool in `centaur-toolkit` (`v0.2.0`) against an independent small open model family - `luka0x12/Lyra-326M-base` and `luka0x12/Lyra-326M-Instruct` (Apache-2.0 code, CC-BY-NC-4.0 weights; `326,160,384` parameters, `219/219` tensors pre/post SHA-256 identical, Cut-4b Toggle-OFF `0.0` KLD and `0` `uint16` diffs across `180` disjoint evaluation items per checkpoint; raw GPU inference scripts and power/evaluation JSON logs are external to this pure-Python package repository; peak RAM/VRAM footprints and per-arm wall-clock runtimes for these external dogfood runs are `[00]` unlogged here):
 
 ![Live RTX 4090 dogfood of Centaur Toolkit on luka0x12/Lyra-326M](docs/assets/lyra_326m_dogfood_rtx4090.png)
 
@@ -239,7 +242,7 @@ This section summarizes an external RTX 4090 GPU dogfood evaluating every tool i
 1. **Non-certification of unknowns:** Every Radar output hard-codes `certifies_zero_unknowns = false` and `absence_of_alarm_is_not_proof_of_completeness = true`. Passing all eight checks verifies internal consistency and tested failure boundaries only; unmodeled failure modes remain possible.
 2. **Calibrated artifact, not cosmic law:** `Joules / Verified Net-Correct` hard-codes `calibrated_reference_artifact_not_cosmic_law = true`. It applies strictly to blind or procedural, net-scored (`+1/-1/0`), wall-to-wall power-integrated workloads.
 3. **Small-team open-science anchor:** Cross-family Safe-KLD validation and the Section 3 hardware dogfood incorporate independent open-weights checkpoints from `luka0x12/Lyra-326M` (`Lyra-326M-base` and `Lyra-326M-Instruct`; Apache-2.0 code, CC-BY-NC-4.0 weights).
-4. **License:** `centaur-toolkit` is released under `Apache-2.0` (see [LICENSE](LICENSE)).
+4. **License:** `centaur-toolkit` is released under `LicenseRef-Apache-2.0-WITH-MITNC-1.0` (`Apache-2.0` with `MITNC-1.0` Section 2 exclusion; see [LICENSE](LICENSE)).
 
 ---
 

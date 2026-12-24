@@ -21,6 +21,7 @@ HBM_ENERGY_J_PER_BIT_REF = (
 )
 
 # Audited cross-family TW4 KLD collapse constants (full 6-decimal upstream fit)
+CALIBRATED_KLD_HORIZON = 24
 SAFE_KLD_CEILING_90_NATS = 0.000685
 SAFE_KLD_CEILING_80_NATS = 0.001066
 NAIVE_KLD_GATE_NATS = 0.10
@@ -42,23 +43,29 @@ def integrate_energy_joules(
         Sample count, elapsed seconds, joules, mean watts and peak watts.
 
     Raises:
-        ValueError: Fewer than two samples, a decreasing time or negative
-            power.
+        ValueError: Fewer than two samples, non-finite values, a decreasing
+            time or negative power.
     """
     if len(samples) < 2:
         raise ValueError(
             "Power trace requires at least 2 (timestamp_s, watts) samples"
         )
     pts = [(float(t), float(w)) for t, w in samples]
+    for t, w in pts:
+        if not (math.isfinite(t) and math.isfinite(w)):
+            raise ValueError(
+                "Power trace timestamps and watt readings must be finite"
+            )
     total_j = 0.0
     peak_w = pts[0][1]
     for i in range(1, len(pts)):
         t0, w0 = pts[i - 1]
         t1, w1 = pts[i]
         dt = t1 - t0
-        if dt < 0.0:
+        if not math.isfinite(dt) or dt < 0.0:
             raise ValueError(
-                "Power trace timestamps must be monotonically non-decreasing"
+                "Power trace timestamps must be finite and monotonically "
+                "non-decreasing"
             )
         if w0 < 0.0 or w1 < 0.0:
             raise ValueError("Power readings in watts must be non-negative")
@@ -66,6 +73,13 @@ def integrate_energy_joules(
         peak_w = max(peak_w, w1)
     duration = pts[-1][0] - pts[0][0]
     mean_w = (total_j / duration) if duration > 0.0 else pts[0][1]
+    if not (
+        math.isfinite(duration)
+        and math.isfinite(total_j)
+        and math.isfinite(mean_w)
+        and math.isfinite(peak_w)
+    ):
+        raise ValueError("Integrated power trace produced non-finite output")
     return {
         "schema": SCHEMA,
         "n_samples": len(pts),
@@ -106,20 +120,35 @@ def compute_standard_candle(
         net counts.
 
     Raises:
-        ValueError: Item or token totals are nonpositive or energy is
-            negative.
+        ValueError: Item or token totals are nonpositive, energy is negative
+            or non-finite, or acceptance rates are non-finite.
     """
+    total_joules_f = float(total_joules)
     n_total = int(n_correct) + int(n_wrong) + int(n_abstained)
-    if n_total <= 0 or total_tokens <= 0 or total_joules < 0.0:
+    if (
+        not math.isfinite(total_joules_f)
+        or n_total <= 0
+        or total_tokens <= 0
+        or total_joules_f < 0.0
+    ):
         raise ValueError(
-            "Requires n_total > 0, total_tokens > 0, and total_joules >= 0"
+            "Requires n_total > 0, total_tokens > 0, and finite "
+            "total_joules >= 0"
         )
+    if baseline_mtp_accept is not None and not math.isfinite(
+        float(baseline_mtp_accept)
+    ):
+        raise ValueError("baseline_mtp_accept must be finite")
+    if actual_mtp_accept is not None and not math.isfinite(
+        float(actual_mtp_accept)
+    ):
+        raise ValueError("actual_mtp_accept must be finite")
 
     net_correct = int(n_correct) - int(n_wrong)
     net_score = net_correct / n_total
-    j_per_tok = float(total_joules) / float(total_tokens)
+    j_per_tok = total_joules_f / float(total_tokens)
     j_per_net = (
-        (float(total_joules) / float(net_correct)) if net_correct > 0 else None
+        (total_joules_f / float(net_correct)) if net_correct > 0 else None
     )
 
     # Include both token inflation and the slowdown from draft rejection.
@@ -191,17 +220,18 @@ def absorbing_markov_cascade(
         single-step match rate.
 
     Raises:
-        ValueError: The probability is outside [0, 1] or the horizon is
-            below one.
+        ValueError: The probability is non-finite or outside [0, 1], or the
+            horizon is below one.
     """
-    if not (0.0 <= p_err <= 1.0) or horizon < 1:
-        raise ValueError("p_err must lie in [0, 1] and horizon >= 1")
-    keep = 1.0 - float(p_err)
+    p_err_f = float(p_err)
+    if not math.isfinite(p_err_f) or not (0.0 <= p_err_f <= 1.0) or horizon < 1:
+        raise ValueError("p_err must be finite in [0, 1] and horizon >= 1")
+    keep = 1.0 - p_err_f
     m_absorb = sum(keep**t for t in range(1, horizon + 1)) / float(horizon)
     s_iid = keep**horizon
     return {
         "horizon": horizon,
-        "p_err": round(float(p_err), 6),
+        "p_err": round(p_err_f, 6),
         "m_absorb_token_match": round(m_absorb, 6),
         "s_iid_full_seq_survival": round(s_iid, 6),
         "naive_non_cascading_match": round(keep, 6),
@@ -211,15 +241,15 @@ def absorbing_markov_cascade(
 def evaluate_safe_kld_gate(
     kld_nats: float,
     *,
-    horizon: int = 24,
+    horizon: int = CALIBRATED_KLD_HORIZON,
     p_err_observed: float | None = None,
 ) -> dict[str, Any]:
-    """Compare divergence with the calibrated 0.000685-nat ceiling.
+    """Compare divergence with the calibrated 24-token 0.000685-nat ceiling.
 
     Args:
         kld_nats: Single-step Kullback-Leibler divergence in nats.
-        horizon: Length used for the cascade, leaving the fixed thresholds
-            unchanged.
+        horizon: Decoding horizon; must equal CALIBRATED_KLD_HORIZON (24)
+            because the fixed ceilings are calibrated strictly at 24 tokens.
         p_err_observed: Measured error probability to use in place of the
             fitted estimate.
 
@@ -227,42 +257,52 @@ def evaluate_safe_kld_gate(
         Threshold flags, risk tier, 24-token envelope and cascade estimates.
 
     Raises:
-        ValueError: Divergence is negative or the cascade inputs are
+        ValueError: Divergence is negative or non-finite, horizon does not
+            equal the 24-token calibration horizon, or cascade inputs are
             invalid.
     """
-    if kld_nats < 0.0:
-        raise ValueError("kld_nats must be non-negative")
+    kld_f = float(kld_nats)
+    if not math.isfinite(kld_f) or kld_f < 0.0:
+        raise ValueError("kld_nats must be finite and non-negative")
+    if horizon != CALIBRATED_KLD_HORIZON:
+        raise ValueError(
+            "Safe-KLD ceiling is calibrated strictly for "
+            f"horizon={CALIBRATED_KLD_HORIZON}; got horizon={horizon}. "
+            "Use absorbing_markov_cascade() for uncalibrated horizons."
+        )
+    if p_err_observed is not None and not math.isfinite(float(p_err_observed)):
+        raise ValueError("p_err_observed must be finite")
     p_err_est = (
         float(p_err_observed)
         if p_err_observed is not None
-        else (1.0 - math.exp(-KLD_FLIP_A * (float(kld_nats) ** KLD_FLIP_BETA)))
+        else (1.0 - math.exp(-KLD_FLIP_A * (kld_f**KLD_FLIP_BETA)))
     )
     cascade = absorbing_markov_cascade(p_err_est, horizon=horizon)
     stretched_env = (
-        math.exp(-((float(kld_nats) / STRETCH_SCALE) ** STRETCH_BETA))
-        if kld_nats > 0.0
+        math.exp(-((kld_f / STRETCH_SCALE) ** STRETCH_BETA))
+        if kld_f > 0.0
         else 1.0
     )
 
-    if kld_nats <= SAFE_KLD_CEILING_90_NATS:
+    if kld_f <= SAFE_KLD_CEILING_90_NATS:
         tier = "SAFE_90PCT_CEILING"
-    elif kld_nats <= SAFE_KLD_CEILING_80_NATS:
+    elif kld_f <= SAFE_KLD_CEILING_80_NATS:
         tier = "BORDERLINE_80_TO_90_ZONE"
-    elif kld_nats <= NAIVE_KLD_GATE_NATS:
+    elif kld_f <= NAIVE_KLD_GATE_NATS:
         tier = "FALSE_GREEN_RISK_ZONE"
     else:
         tier = "SEVERE_COLLAPSE_ZONE"
 
     return {
         "schema": SCHEMA,
-        "kld_nats": round(float(kld_nats), 8),
+        "calibrated_horizon": CALIBRATED_KLD_HORIZON,
+        "kld_nats": round(kld_f, 8),
         "safe_ceiling_90_nats": SAFE_KLD_CEILING_90_NATS,
         "safe_ceiling_80_nats": SAFE_KLD_CEILING_80_NATS,
-        "passes_strict_90pct_gate": float(kld_nats)
-        <= SAFE_KLD_CEILING_90_NATS,
-        "passes_naive_0p10_gate": float(kld_nats) <= NAIVE_KLD_GATE_NATS,
+        "passes_strict_90pct_gate": kld_f <= SAFE_KLD_CEILING_90_NATS,
+        "passes_naive_0p10_gate": kld_f <= NAIVE_KLD_GATE_NATS,
         "naive_gate_false_green_trap": SAFE_KLD_CEILING_90_NATS
-        < float(kld_nats)
+        < kld_f
         <= NAIVE_KLD_GATE_NATS,
         "tier": tier,
         "stretched_exp_envelope_24tok": round(stretched_env, 6),
